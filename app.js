@@ -912,6 +912,13 @@ function applyBrand(b) {
   if (b.logo) {
     const mk = $('.brand .mark'); if (mk) { mk.style.background = 'transparent'; mk.style.borderRadius = '50%'; mk.style.overflow = 'hidden'; mk.innerHTML = `<img src="${esc(b.logo)}" alt="" style="width:100%;height:100%;object-fit:cover">`; }
     for (const sel of ['link[rel=icon]', 'link[rel=apple-touch-icon]']) { const l = document.querySelector(sel); if (l) { l.href = b.logo; l.removeAttribute('type'); } }
+    // لوگوی کم‌رنگ پشت صفحه (ثابت، زیر همه محتوا، بدون گرفتن کلیک)
+    if (b.watermark !== false && !document.getElementById('brandWm')) {
+      const wm = document.createElement('div'); wm.id = 'brandWm'; wm.setAttribute('aria-hidden', 'true');
+      wm.style.cssText = `position:fixed;inset:0;z-index:0;pointer-events:none;background:url("${b.logo.replace(/"/g, '%22')}") center 55%/min(78vw,460px) no-repeat;opacity:${th?.dark ? .07 : .06}`;
+      document.body.prepend(wm);
+      const w = $('.wrap'); if (w) { w.style.position = 'relative'; w.style.zIndex = '1'; }
+    }
   }
 }
 function renderChrome(name) {
