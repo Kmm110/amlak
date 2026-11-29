@@ -15,9 +15,27 @@ const DEF_TIERS = {
   gold: { name: 'طلایی', daily: 30, weekly: 180, every: 20, prices: { m1: 12e6, m3: 33e6, m6: 60e6, m12: 110e6 } },
   platinum: { name: 'پلاتینی', daily: 0, weekly: 0, every: 5, prices: { m1: 20e6, m3: 57e6, m6: 110e6, m12: 200e6 } } };
 const lim = n => +n > 0 ? +n : Infinity;
+/* شهر و محله ثابت هر بنگاه (مدیر اصلی در تب «بنگاه‌ها» تعیین می‌کند). اگر تعیین شده باشد، همه آگهی‌های دیوار همین را می‌گیرند
+   و محل دقیق خود دیوار (مثلا «فردیس، نسترن غربی») در _divarLoc نگه داشته می‌شود. */
+const areaOf = () => (TENANT === 'main' ? REG?.main : TEN) || {};
+function applyArea(d) {
+  if (!d) return d; const a = areaOf();
+  d._divarLoc = [d.city, d.district].filter(Boolean).join('، ');
+  if (a.city) d.city = a.city;
+  if (a.district) d.district = a.district;
+  return d;
+}
 /* کار گروهی روی فایل‌های دیوار (مشترک بین حالت واقعی و نمایشی).
    op.del: حذف ردیف‌ها + پیش‌نویس مخفی‌شان (آگهی منتشرشده می‌ماند) و جلوگیری از اضافه شدن دوباره.
    در غیر این صورت: status، agent_id، contact_phone ('' یعنی پاک کردن)، note، publish روی آگهی وصل‌شده. */
+function seenIn(d, url, exceptId) {
+  const t = Divar.tokenOf(url); if (!t) return null;
+  const row = (d.divar || []).find(y => Divar.tokenOf(y.url) === t);
+  if (row && !(exceptId && row.listing_id === exceptId)) return { kind: 'list', id: row.listing_id || null };
+  if ((d.divarIgnore || []).includes(t)) return { kind: 'ignored' };
+  const hit = Object.entries(d.priv || {}).find(([id, p]) => +id !== +exceptId && p && Divar.tokenOf(p.source_url) === t && (d.listings || []).some(l => l.id === +id));
+  return hit ? { kind: 'listing', id: +hit[0] } : null;
+}
 function bulkApply(d, ids, op, by) {
   const set = new Set(ids), rows = (d.divar || []).filter(x => set.has(x.id)), t = new Date().toISOString(), res = { rows: rows.length, published: 0, deleted: 0, skipped: 0 };
   const L = id => d.listings.find(l => l.id === id);
@@ -371,7 +389,7 @@ function GitHubDB() {
         const tier = o.tier || 'silver', pl = PLANS[o.plan] ? o.plan : null;
         const h0 = pl ? { at: t, plan: pl, days: PLANS[pl].days, tier, price: pl === 'trial' ? 0 : tierFull(tier).prices[pl] || 0 } : null;
         const searches = (o.searches || []).filter(s => s?.url);
-        await regMutate(r => { r.tenants = r.tenants || {}; r.tenants[slug] = { name: o.name, tagline: 'خرید، فروش و اجاره', phone: o.phone || '', publicRepo: pub, privateRepo: priv, tier, active: !!pl, trial: pl === 'trial', plan: pl, expires: pl ? new Date(Date.now() + PLANS[pl].days * 864e5).toISOString() : null, created: t, bossId: boss.id, searches, history: h0 ? [h0] : [] }; });
+        await regMutate(r => { r.tenants = r.tenants || {}; r.tenants[slug] = { name: o.name, tagline: 'خرید، فروش و اجاره', phone: o.phone || '', publicRepo: pub, privateRepo: priv, tier, active: !!pl, trial: pl === 'trial', plan: pl, expires: pl ? new Date(Date.now() + PLANS[pl].days * 864e5).toISOString() : null, created: t, bossId: boss.id, searches, city: (o.city || '').trim(), district: (o.district || '').trim(), history: h0 ? [h0] : [] }; });
         return { slug, priv, pub, bossId: boss.id };
       },
       // تمدید با یک بسته پولی؛ روزهای باقی‌مانده سوخت نمی‌شود
@@ -384,6 +402,27 @@ function GitHubDB() {
         });
       },
       async setSearches(slug, list) { guardOwner(); await regMutate(r => { r.tenants[slug].searches = list.filter(s => s?.url); }); },
+      /* شهر و محله ثابت؛ slug === 'main' یعنی بنگاه خود مدیر اصلی. با drafts، پیش‌نویس‌های مخفی فعلی هم همین را می‌گیرند. */
+      async setArea(slug, area, drafts) {
+        guardOwner(); const a = { city: String(area.city || '').trim(), district: String(area.district || '').trim() };
+        await regMutate(r => { const t = slug === 'main' ? (r.main = r.main || {}) : r.tenants[slug]; Object.assign(t, a); });
+        if (!drafts || !(a.city || a.district)) return 0;
+        const fix = d => { let n = 0; (d.listings || []).forEach(l => { if (l.status === 'hidden') { if (a.city) l.city = a.city; if (a.district) l.district = a.district; n++; } }); return n; };
+        if (slug === 'main') { let n = 0; await mutate(d => { n = fix(d); }, 'شهر و محله ثابت', false); return n; }
+        return tMutate(REG.tenants[slug].privateRepo, fix, 'شهر و محله ثابت');
+      },
+      // لوگو (در مخزن عمومی همان بنگاه، brand/logo.png) و دو رنگ اصلی
+      async setBrand(slug, b) {
+        guardOwner(); const x = slug === 'main' ? null : REG.tenants[slug], pub = x ? x.publicRepo : NEW_PUB.repo;
+        let logo = b.keepLogo || '';
+        if (b.logoB64) {
+          const path = `/repos/${pub}/contents/brand/logo.png`, cur = await ghM(path).catch(() => null);
+          await ghM(path, { method: 'PUT', body: JSON.stringify({ message: 'لوگوی بنگاه', content: b.logoB64, ...(cur?.sha ? { sha: cur.sha } : {}) }) });
+          logo = `https://raw.githubusercontent.com/${pub}/main/brand/logo.png?v=${Date.now()}`;
+        }
+        const brand = { ...(logo ? { logo } : {}), ...(b.bg ? { bg: b.bg } : {}), ...(b.accent ? { accent: b.accent } : {}) };
+        await regMutate(r => { const t = slug === 'main' ? (r.main = r.main || {}) : r.tenants[slug]; if (b.clear) delete t.brand; else t.brand = brand; });
+      },
       async setActive(slug, on) { guardOwner(); await regMutate(r => { r.tenants[slug].active = !!on; }); },
       async setTier(slug, tier) { guardOwner(); await regMutate(r => { r.tenants[slug].tier = tier; }); },
       async setInfo(slug, info) { guardOwner(); await regMutate(r => { Object.assign(r.tenants[slug], info); }); },
@@ -618,6 +657,8 @@ function GitHubDB() {
       }, 'فایل دیوار', false));
     },
     async divarUpdate(id, patch) { if (!staff()) deny(); await mutate(d => { const x = (d.divar || []).find(y => y.id === id); if (x) Object.assign(x, patch, { by_status: dev.uid, at_status: new Date().toISOString() }); }, 'فایل دیوار', false); },
+    // آیا این لینک دیوار قبلا دیده شده؟ (فهرست دیوار مدیر، کنار گذاشته‌ها، یا آگهی دیگری با همین لینک)
+    async divarSeen(url, exceptId) { if (!staff()) deny(); await loadPriv(); return seenIn(P, url, exceptId); },
     // کار گروهی روی چند فایل دیوار در یک ذخیره: حذف، یا وضعیت/مشاور/شماره تماس/یادداشت/انتشار
     async divarBulk(ids, op) {
       if (!admin()) deny();
@@ -809,6 +850,7 @@ function DemoDB() {
       const n = { ...x, id: 'dv' + (++D.seq), by: uid, at: new Date().toISOString(), status: 'new' }; D.divar.unshift(n); save(); return clone(n);
     },
     async divarBulk(ids, op) { if (!isAdmin()) deny(); const r = bulkApply(D, ids, op, uid); save(); return r; },
+    async divarSeen(url, exceptId) { return seenIn({ ...D, priv: Object.fromEntries((D.priv || []).map(p => [p.listing_id, p])) }, url, exceptId); },
     async divarUpdate(id, patch) { const x = (D.divar || []).find(y => y.id === id); if (x) { Object.assign(x, patch); save(); } },
     async divarDelete(id) { const x = (D.divar || []).find(y => y.id === id); if (x && !isAdmin() && x.by !== uid) deny(); D.divar = (D.divar || []).filter(y => y.id !== id); if (x) D.divarIgnore = [Divar.tokenOf(x.url), ...(D.divarIgnore || [])]; save(); },
     async divarImport(x, l, pv) {
@@ -849,6 +891,29 @@ const invalidate = () => { S.listings = null; S.agents = null; };
 function go(h) { if (location.hash === '#' + h) route(); else location.hash = h; }
 const view = () => $('#view');
 
+/* ---------- برند اختصاصی هر بنگاه (لوگو + رنگ) ----------
+   brand = { logo: نشانی عکس، bg: رنگ پس‌زمینه، accent: رنگ اصلی } در registry.json؛ همه رنگ‌های دیگر از همین دو ساخته می‌شوند. */
+const hex2rgb = h => { const m = String(h || '').replace('#', '').match(/^([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i); return m ? m.slice(1).map(x => parseInt(x, 16)) : null; };
+const rgb2hex = a => '#' + a.map(x => Math.max(0, Math.min(255, Math.round(x))).toString(16).padStart(2, '0')).join('');
+const mixc = (a, b, t) => { const x = hex2rgb(a), y = hex2rgb(b); return x && y ? rgb2hex(x.map((v, i) => v + (y[i] - v) * t)) : a; };
+const lumc = h => { const c = hex2rgb(h); return c ? (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) / 255 : 1; };
+function themeFrom(bg, accent) {
+  if (!hex2rgb(bg) || !hex2rgb(accent)) return null;
+  const dark = lumc(bg) < .45, ink = dark ? mixc('#f7f1e1', accent, .08) : mixc('#1d2421', accent, .1);
+  return { dark, vars: {
+    bg, surface: dark ? mixc(bg, '#ffffff', .06) : mixc(bg, '#ffffff', .7), sunk: dark ? mixc(bg, '#ffffff', .11) : mixc(bg, '#000000', .04),
+    ink, muted: mixc(ink, bg, .42), line: dark ? mixc(bg, accent, .28) : mixc(bg, '#000000', .1),
+    accent, 'accent-2': mixc(accent, dark ? '#ffffff' : '#000000', .15), 'accent-ink': lumc(accent) > .55 ? mixc('#000000', accent, .1) : '#ffffff',
+    soft: mixc(bg, accent, dark ? .16 : .12), gold: accent } };
+}
+function applyBrand(b) {
+  if (!b) return; const root = document.documentElement, th = themeFrom(b.bg, b.accent);
+  if (th) { for (const [k, v] of Object.entries(th.vars)) root.style.setProperty('--' + k, v); root.style.colorScheme = th.dark ? 'dark' : 'light'; document.querySelector('meta[name=theme-color]')?.setAttribute('content', b.bg); }
+  if (b.logo) {
+    const mk = $('.brand .mark'); if (mk) { mk.style.background = 'transparent'; mk.style.borderRadius = '50%'; mk.style.overflow = 'hidden'; mk.innerHTML = `<img src="${esc(b.logo)}" alt="" style="width:100%;height:100%;object-fit:cover">`; }
+    for (const sel of ['link[rel=icon]', 'link[rel=apple-touch-icon]']) { const l = document.querySelector(sel); if (l) { l.href = b.logo; l.removeAttribute('type'); } }
+  }
+}
 function renderChrome(name) {
   document.title = (CFG.name || 'املاک');
   $('#appName').textContent = CFG.name || 'املاک';
@@ -1097,20 +1162,56 @@ async function viewListing(id) {
   }
 }
 
+/* جلوگیری از آگهی تکراری: اگر این لینک دیوار قبلا به فهرست مدیر بنگاه آمده (خودکار یا دستی) یا آگهی دیگری با همین لینک ثبت شده،
+   مشاور نمی‌تواند دوباره ثبتش کند؛ مدیر فقط هشدار می‌بیند. */
+async function dupGuard(url, exceptId = null) {
+  let r = null; try { r = await DB.divarSeen?.(url, exceptId); } catch { }
+  if (!r) return true;
+  const why = r.kind === 'listing' ? `قبلا با کد ${fa(r.id)} به‌عنوان آگهی ثبت شده است` : r.kind === 'ignored' ? 'قبلا برای مدیر بنگاه آمده و مدیر آن را کنار گذاشته است' : 'قبلا برای مدیر بنگاه در «فایل‌های دیوار» آمده است';
+  if (!isAdmin()) { toast('⛔ این آگهی تکراری است: ' + why + '. اولویت با مدیر بنگاه است و شما نمی‌توانید دوباره ثبتش کنید.', 7000); return false; }
+  return confirm('این آگهی ' + why + '.\nبا این حال ادامه می‌دهید؟');
+}
 async function copyText(t) {
   try { await navigator.clipboard.writeText(t); toast('کپی شد'); }
   catch { const x = document.createElement('textarea'); x.value = t; document.body.append(x); x.select(); document.execCommand('copy'); x.remove(); toast('کپی شد'); }
 }
-async function savePhotos(l) {
-  const urls = (l.images || []).filter(u => u && !u.startsWith('ph:'));
-  if (!urls.length) return toast('این آگهی عکس ندارد');
-  toast('در حال آماده کردن عکس‌ها…', 2000);
+/* عکس‌های آگهی برای بردن به دیوار: همه به JPG تبدیل می‌شوند (دیوار webp را همیشه قبول نمی‌کند).
+   «دانلود همه» مستقیم در پوشه دانلود می‌ریزد (بدون پنجره اشتراک)؛ «کپی» یک عکس را در حافظه می‌گذارد. */
+const photoUrls = l => (l.images || []).filter(u => u && !u.startsWith('ph:'));
+async function imgBlob(u, type = 'image/jpeg') {
+  const b = await (await fetch(u, { mode: 'cors' })).blob();
+  try {
+    const bm = await createImageBitmap(b), c = document.createElement('canvas'); c.width = bm.width; c.height = bm.height;
+    const x = c.getContext('2d'); if (type === 'image/jpeg') { x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); } x.drawImage(bm, 0, 0);
+    return await new Promise((res, rej) => c.toBlob(r => r ? res(r) : rej(new Error('تبدیل نشد')), type, .92));
+  } catch { return b; }
+}
+function saveBlob(blob, name) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.style.display = 'none';
+  document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.parentNode?.removeChild(a); }, 4000);
+}
+async function savePhotos(l, only = null) {
+  const urls = photoUrls(l); if (!urls.length) return toast('این آگهی عکس ندارد');
+  const list = only != null ? [[only, urls[only]]] : [...urls.entries()];
+  toast(`در حال دانلود ${fa(list.length)} عکس…`, 2500); let ok = 0;
+  for (const [i, u] of list) {
+    try { saveBlob(await imgBlob(u), `amlak-${l.id}-${i + 1}.jpg`); ok++; await new Promise(r => setTimeout(r, 450)); } catch { }
+  }
+  toast(ok ? `${fa(ok)} عکس در پوشه دانلود ذخیره شد${ok < list.length ? ` (${fa(list.length - ok)} عکس دانلود نشد)` : ''}` : 'دانلود عکس‌ها ممکن نشد', 4000);
+}
+async function sharePhotos(l) {
   const files = [];
-  for (const [i, u] of urls.entries()) { try { const b = await (await fetch(u)).blob(); files.push(new File([b], `amlak-${l.id}-${i + 1}.jpg`, { type: b.type || 'image/jpeg' })); } catch { } }
+  for (const [i, u] of photoUrls(l).entries()) { try { files.push(new File([await imgBlob(u)], `amlak-${l.id}-${i + 1}.jpg`, { type: 'image/jpeg' })); } catch { } }
   if (!files.length) return toast('دریافت عکس‌ها ممکن نشد');
-  if (navigator.canShare?.({ files })) { try { await navigator.share({ files, title: l.title }); return; } catch (e) { if (e.name === 'AbortError') return; } }
-  for (const f of files) { const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; document.body.append(a); a.click(); a.remove(); await new Promise(r => setTimeout(r, 350)); }
-  toast(`${fa(files.length)} عکس ذخیره شد`);
+  if (!navigator.canShare?.({ files })) return toast('این مرورگر اشتراک عکس ندارد؛ «دانلود همه» را بزنید');
+  try { await navigator.share({ files, title: l.title }); } catch { }
+}
+async function copyPhoto(u) {
+  try {
+    if (!window.ClipboardItem) throw 0;
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': imgBlob(u, 'image/png') })]);
+    toast('عکس کپی شد؛ در دیوار paste کنید');
+  } catch { toast('کپی عکس در این مرورگر ممکن نیست؛ «دانلود» را بزنید', 4000); }
 }
 // متن آماده برای ثبت همین آگهی در دیوار (فقط برای مشاور همان آگهی و مدیر)
 function adTextCard(box, l, a) {
@@ -1123,7 +1224,14 @@ function adTextCard(box, l, a) {
       <div class="seg" id="adv">${ads.map((x, i) => `<button type="button" data-i="${i}" class="${i ? '' : 'on'}">${x.name}</button>`).join('')}</div>
       <label class="f"><span>عنوان (دیوار حداکثر ۵۰ حرف می‌پذیرد)</span><div class="row" style="flex-wrap:nowrap"><input readonly id="adT"><button type="button" class="btn sm" id="cpT">${I.copy} کپی</button></div></label>
       <label class="f"><span>متن آگهی</span><textarea readonly id="adB" rows="12" style="min-height:220px"></textarea></label>
-      <div class="row"><button type="button" class="btn primary" id="cpB" style="flex:1">${I.copy} کپی متن</button><button type="button" class="btn" id="dlI">ذخیره عکس‌ها</button></div>
+      <button type="button" class="btn primary" id="cpB">${I.copy} کپی متن</button>
+      ${photoUrls(l).length ? `<div class="stack" style="gap:6px;padding:10px;border-radius:12px;background:var(--sunk)">
+        <div class="row"><b class="small" style="flex:1">عکس‌های آگهی (${fa(photoUrls(l).length)})</b>
+          <button type="button" class="btn sm primary" id="dlI">⬇️ دانلود همه عکس‌ها</button>${navigator.canShare ? '<button type="button" class="btn sm" id="shI">اشتراک</button>' : ''}</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px">${photoUrls(l).map((u, i) => `<div class="stack" style="gap:4px">
+          <img src="${esc(u)}" alt="" loading="lazy" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:10px">
+          <div class="row" style="gap:4px;flex-wrap:nowrap"><button type="button" class="btn sm" data-pc="${i}" style="flex:1;padding:2px">کپی</button><button type="button" class="btn sm" data-pd="${i}" style="flex:1;padding:2px">دانلود</button></div></div>`).join('')}</div>
+        <p class="small muted" style="margin:0">اگر مرورگر پرسید «اجازه دانلود چند فایل»، «اجازه» را بزنید. عکس‌ها به JPG تبدیل می‌شوند تا دیوار قبول کند.</p></div>` : ''}
       <button type="button" class="btn primary" id="cpGo">${I.copy} کپی متن و باز کردن دیوار</button>
       <a class="btn" href="https://divar.ir/new" target="_blank" rel="noopener">فقط باز کردن «ثبت آگهی» در دیوار</a>
       <p class="small muted" style="margin:0">در دیوار: دسته‌بندی را انتخاب کنید، عکس‌ها را از گالری بگذارید و عنوان و متن را paste کنید. لینک و شماره تلفن را داخل متن ننویسید؛ دیوار قبول نمی‌کند.</p>
@@ -1133,7 +1241,10 @@ function adTextCard(box, l, a) {
   $$('#adv button').forEach(b => b.addEventListener('click', () => show(+b.dataset.i)));
   $('#cpT').addEventListener('click', () => copyText(ads[cur].title));
   $('#cpB').addEventListener('click', () => copyText(ads[cur].body));
-  $('#dlI').addEventListener('click', () => savePhotos(l));
+  $('#dlI')?.addEventListener('click', () => savePhotos(l));
+  $('#shI')?.addEventListener('click', () => sharePhotos(l));
+  $$('[data-pc]', box).forEach(b => b.addEventListener('click', () => copyPhoto(photoUrls(l)[+b.dataset.pc])));
+  $$('[data-pd]', box).forEach(b => b.addEventListener('click', () => savePhotos(l, +b.dataset.pd)));
   $('#cpGo').addEventListener('click', () => {   // هر دو کار در همان لمس انجام شود تا مرورگر جلویش را نگیرد
     navigator.clipboard?.writeText(ads[cur].body).then(() => toast('متن کپی شد؛ در دیوار paste کنید', 3500), () => copyText(ads[cur].body));
     window.open('https://divar.ir/new', '_blank', 'noopener');
@@ -1571,13 +1682,15 @@ async function watchOnce() {
       if (!d.title) { fails[t] = (fails[t] || 0) + 1; if (fails[t] < 3) continue; }   // خوانده نشد: دو بار دیگر امتحان، بعد بدون جزئیات اضافه شود
       if (d.title && d._age != null && d._age > +c.maxAge) { WATCH.old = (WATCH.old || 0) + 1; fails[t] = 9; dropped++; continue; }   // قدیمی‌تر از حد مجاز (بر اساس تاریخ انتشار اصلی، نه نردبان)
       if (c.skipAgency && d.title && Divar.isAgency(d)) { WATCH.skipped++; fails[t] = 9; dropped++; continue; }
-      const { _images = [], _labels, _token, _biz, _age, ...parsed } = d;
+      if (d.title && d._realEstate === false) { fails[t] = 9; dropped++; continue; }   // آگهی غیرملکی (مثلا وسایل) که در جستجو آمده
+      applyArea(d);
+      const { _images = [], _labels, _token, _biz, _age, _cat, _realEstate, _divarLoc, ...parsed } = d;
       if (parsed.description) parsed.description = parsed.description.slice(0, 1500);
       const listing = c.drafts && parsed.title ? { deal: parsed.deal || 'sale', ptype: parsed.ptype || 'apartment', misc_kind: parsed.misc_kind || null, status: 'hidden', title: parsed.title.slice(0, 120),
         city: parsed.city || '', district: parsed.district || '', price: parsed.deal === 'rent' ? null : parsed.price ?? null, deposit: parsed.deal === 'rent' ? parsed.deposit ?? null : null,
         rent: parsed.deal === 'rent' ? parsed.rent ?? null : null, area: parsed.area ?? null, land_area: parsed.land_area ?? null, rooms: parsed.rooms ?? null, floor: parsed.floor ?? null,
         floors: parsed.floors ?? null, year_built: parsed.year_built ?? null, features: parsed.features || [], description: parsed.description || '', images: _images.slice(0, 12), agent_id: S.me.id } : null;
-      const pv = listing ? { owner_name: '', owner_phone: '', exact_address: '', notes: 'ثبت خودکار از دیوار — قبل از انتشار با مالک تماس بگیرید' + (_age != null ? ` (عمر آگهی در دیوار: ${_age ? fa(_age) + ' روز' : 'امروز'})` : ''), source_url: url } : null;
+      const pv = listing ? { owner_name: '', owner_phone: '', exact_address: _divarLoc ? 'محل در دیوار: ' + _divarLoc : '', notes: 'ثبت خودکار از دیوار — قبل از انتشار با مالک تماس بگیرید' + (_age != null ? ` (عمر آگهی در دیوار: ${_age ? fa(_age) + ' روز' : 'امروز'})` : ''), source_url: url } : null;
       try { await DB.divarImport({ url, title: parsed.title || 'آگهی دیوار', note: '🤖 خودکار — ' + sr.name, parsed, auto: true }, listing, pv); }
       catch (e) { if (!/تکراری/.test(e.message)) { WATCH.msg = '⚠️ ذخیره: ' + e.message; fails[t] = (fails[t] || 0) + 1; known.delete(t); } continue; }
       delete fails[t]; WATCH.added++; fresh++;
@@ -1635,6 +1748,7 @@ async function panelDivar(pt) {
       <p class="small muted" style="margin:0">در دیوار فیلترها را بزنید (مثلا «آگهی‌دهنده: شخصی»)، لینک صفحه را کپی کنید و اینجا ذخیره کنید تا همه مشاوران با یک لمس باز کنند.</p>` : ''}</div>` : ''}
     <div class="row" style="margin:14px 0 8px"><h3 style="flex:1">فهرست (${fa(items.length)})</h3>
       <select id="dvs" ${sel}>${opts([['open', 'باز (جدید و تماس گرفته)'], ['all', 'همه'], ...Object.entries(DIVAR_ST).map(([k, v]) => [k, v[0]])], F.st)}</select></div>
+    <div class="chips" id="dvcat" style="margin-bottom:8px"></div>
     ${isAdmin() ? `<div class="card row" id="dvbar" style="position:sticky;top:0;z-index:5;margin-bottom:8px;padding:8px 12px;gap:8px">
       <label class="check" style="flex:1"><input type="checkbox" id="dvall"> انتخاب همه <span class="small muted" id="dvcnt"></span></label>
       <button class="btn sm" id="dvedit" disabled>✏️ ویرایش گروهی</button>
@@ -1654,7 +1768,20 @@ async function panelDivar(pt) {
       </form></dialog>`;
   const SEL = S.dvSel || (S.dvSel = new Set());
   [...SEL].forEach(id => { if (!items.some(x => x.id === id)) SEL.delete(id); });
-  const visible = () => items.filter(x => F.st === 'all' || (F.st === 'open' ? ['new', 'called'].includes(x.status) : x.status === F.st));
+  // دسته هر فایل: نوع معامله × نوع ملک (از پیش‌نویس وصل‌شده، وگرنه از خوانده‌شده‌های دیوار)
+  const catOf = x => { const L = x.listing_id && lOf(x.listing_id), p = L || x.parsed || {}; return { deal: p.deal || '', ptype: p.ptype || '' }; };
+  const catKey = c => c.deal + '|' + c.ptype;
+  const catName = c => [c.deal ? (c.deal === 'rent' ? 'اجاره' : c.deal === 'sale' ? 'فروش' : DEAL_NAME[c.deal]) : 'نامشخص', c.ptype ? PTYPES[c.ptype] : ''].filter(Boolean).join(' · ');
+  const byStatus = () => items.filter(x => F.st === 'all' || (F.st === 'open' ? ['new', 'called'].includes(x.status) : x.status === F.st));
+  const visible = () => byStatus().filter(x => !F.cat || catKey(catOf(x)) === F.cat);
+  const drawCats = () => {
+    const m = new Map(); byStatus().forEach(x => { const k = catKey(catOf(x)); m.set(k, (m.get(k) || 0) + 1); });
+    if (F.cat && !m.has(F.cat)) F.cat = '';
+    const ORDER = ['sale', 'rent', 'misc', ''], keys = [...m.keys()].sort((a, b) => ORDER.indexOf(a.split('|')[0]) - ORDER.indexOf(b.split('|')[0]) || m.get(b) - m.get(a));
+    $('#dvcat').innerHTML = `<button class="chip${F.cat ? '' : ' on'}" data-cat="">همه (${fa(byStatus().length)})</button>` + keys.map(k => { const [deal, ptype] = k.split('|');
+      return `<button class="chip${F.cat === k ? ' on' : ''}" data-cat="${esc(k)}" style="${deal === 'rent' ? 'border-color:#2b7bd6' : deal === 'sale' ? 'border-color:var(--ok)' : ''}">${esc(catName({ deal, ptype }))} (${fa(m.get(k))})</button>`; }).join('');
+    $$('#dvcat [data-cat]').forEach(b => b.addEventListener('click', () => { F.cat = b.dataset.cat; drawCats(); draw(); }));
+  };
   const syncBar = () => {
     if (!$('#dvbar')) return; const v = visible(), n = v.filter(x => SEL.has(x.id)).length;
     $('#dvcnt').textContent = n ? `(${fa(n)} از ${fa(v.length)} انتخاب شده)` : `(${fa(v.length)} مورد)`;
@@ -1674,7 +1801,7 @@ async function panelDivar(pt) {
   const draw = () => {
     const r = visible();
     $('#dvl').innerHTML = r.length ? r.map(x => `<div class="tr" style="align-items:flex-start">${isAdmin() ? `<input type="checkbox" data-ck="${x.id}" ${SEL.has(x.id) ? 'checked' : ''} style="width:22px;height:22px;margin-top:4px;flex:none" aria-label="انتخاب">` : ''}<div class="mid">
-      <div class="row"><b style="flex:1;white-space:normal">${esc(x.title || 'آگهی دیوار')}</b><span class="tag ${DIVAR_ST[x.status]?.[1] || ''}">${DIVAR_ST[x.status]?.[0] || ''}</span></div>
+      <div class="row"><b style="flex:1;white-space:normal">${esc(x.title || 'آگهی دیوار')}</b><span class="tag" style="${catOf(x).deal === 'rent' ? 'background:#2b7bd622;color:#2b7bd6' : catOf(x).deal === 'sale' ? 'background:#2f8a5722;color:var(--ok)' : ''}">${esc(catName(catOf(x)))}</span><span class="tag ${DIVAR_ST[x.status]?.[1] || ''}">${DIVAR_ST[x.status]?.[0] || ''}</span></div>
       ${summary(x.parsed) ? `<div class="small">${esc(summary(x.parsed))}</div>` : ''}
       ${x.note ? `<div class="small muted">📝 ${esc(x.note)}</div>` : ''}
       <div class="small muted">${esc(DB.nameOf(x.by))} · ${ago(x.at)}${x.listing_id ? ` · <a href="#l/${x.listing_id}">آگهی کد ${fa(x.listing_id)}</a>` : ''}</div>
@@ -1702,7 +1829,7 @@ async function panelDivar(pt) {
     $$('[data-ck]').forEach(c => c.addEventListener('change', () => { c.checked ? SEL.add(c.dataset.ck) : SEL.delete(c.dataset.ck); syncBar(); }));
     syncBar();
   };
-  $('#dvs').addEventListener('change', e => { F.st = e.target.value; draw(); });
+  $('#dvs').addEventListener('change', e => { F.st = e.target.value; drawCats(); draw(); });
   if ($('#dvbar')) {
     $('#dvall').addEventListener('change', e => { visible().forEach(x => e.target.checked ? SEL.add(x.id) : SEL.delete(x.id)); draw(); });
     $('#dvdel').addEventListener('click', e => {
@@ -1745,11 +1872,12 @@ async function panelDivar(pt) {
   $('#dvf').addEventListener('submit', async e => {
     e.preventDefault(); const f = e.target, b = $('button', f), url = f.url.value.trim(), text = f.text.value.trim();
     if (!Divar.tokenOf(url)) return toast('لینک آگهی دیوار درست نیست');
+    if (!await dupGuard(url)) return;
     b.disabled = true; b.textContent = 'در حال افزودن…';
     let parsed = {};
     try { parsed = await Divar.fetchAd(url); } catch { }
     if (text) parsed = { ...Divar.parseAdText(text), ...Object.fromEntries(Object.entries(parsed).filter(([, v]) => v != null && v !== '')) };
-    delete parsed._images; if (parsed.description) parsed.description = parsed.description.slice(0, 1500);
+    applyArea(parsed); delete parsed._images; delete parsed._biz; delete parsed._labels; if (parsed.description) parsed.description = parsed.description.slice(0, 1500);
     try { await DB.divarAdd({ url, note: f.note.value.trim(), title: parsed.title || 'آگهی دیوار', parsed }); toast('اضافه شد'); viewPanel('divar', true); }
     catch (err) { toast(err.message); b.disabled = false; b.textContent = 'افزودن به فهرست'; }
   });
@@ -1759,7 +1887,7 @@ async function panelDivar(pt) {
     try { await DB.divarSaveSearches([...searches, { name, url }]); viewPanel('divar', true); } catch (err) { toast(err.message); }
   });
   $$('[data-rs]').forEach(b => b.addEventListener('click', async () => { if (!confirm('این جستجو حذف شود؟')) return; try { await DB.divarSaveSearches(searches.filter((_, i) => i !== +b.dataset.rs)); viewPanel('divar', true); } catch (e) { toast(e.message); } }));
-  draw();
+  drawCats(); draw();
 }
 
 async function panelAdmins(pt, all) {
@@ -1912,11 +2040,13 @@ async function viewEdit(arg) {
   $('#impGo').addEventListener('click', async () => {
     const url = $('#impUrl').value.trim(), text = $('#impText').value.trim(), b = $('#impGo');
     if (!url && !text) return toast('لینک یا متن آگهی را وارد کنید');
+    if (url && !await dupGuard(url, isNew ? null : l.id)) return;
     b.disabled = true; b.textContent = 'در حال خواندن…';
     let d = {}, fromLink = false;
     try {
       if (url) { try { d = await Divar.fetchAd(url); fromLink = true; } catch (e) { if (!text) { toast(e.blocked ? (Divar.bridgeOn() ? e.message + '؛ فعلا متن آگهی را کپی کنید و در کادر پایین بچسبانید' : 'برای خواندن از لینک، «کمک‌یار دیوار» لازم است (راهنما زیر همین دکمه). فعلا متن آگهی را کپی کنید و در کادر پایین بچسبانید') : e.message, 7000); $('#impText').focus(); return; } } }
       if (text) d = { ...Divar.parseAdText(text), ...Object.fromEntries(Object.entries(d).filter(([, v]) => v != null && v !== '')) };
+      applyArea(d);
       if (url) d.source_url = url;
       const n = fill(d);
       toast(n ? `${fa(n)} فیلد ${fromLink ? 'از دیوار' : 'از متن'} پر شد؛ لطفا بررسی کنید` : 'اطلاعاتی پیدا نشد؛ فیلدها را دستی پر کنید', 4500);
@@ -1944,6 +2074,8 @@ async function viewEdit(arg) {
       features: [...feats], description: v('description'), images: imgs, contact_phone: toEnDigits(v('contact_phone')).replace(/[^\d+]/g, '') || null,
       ...(admin ? { agent_id: v('agent_id'), featured: f.featured.checked, verified: f.verified.checked } : {})
     };
+    // لینک دیوار تازه‌ای که مستقیم در خانه «لینک آگهی منبع» نوشته شده هم بررسی تکراری شود (مگر همان فایلِ فهرست دیوار باشد)
+    if (v('source_url') && v('source_url') !== (priv.source_url || '') && !fromBoard?._divarId && !await dupGuard(v('source_url'), isNew ? null : l.id)) return;
     const b = $('#sv'); b.disabled = true;
     try {
       const saved = await DB.saveListing(rec, admin);
@@ -1995,7 +2127,7 @@ async function viewDesignEdit(arg) {
 /* ---------------- شروع ---------------- */
 (async () => {
   renderChrome('sale');
-  try { await loadRegistry(); renderChrome('sale'); await DB.init(); S.me = await DB.me(); }
+  try { await loadRegistry(); applyBrand((TENANT === 'main' ? REG?.main : TEN)?.brand); renderChrome('sale'); await DB.init(); S.me = await DB.me(); }
   catch (e) { view().innerHTML = `<div class="empty">${I.empty}<p>${esc(e.message)}</p><button class="btn" onclick="location.reload()">تلاش دوباره</button></div>`; return; }
   addEventListener('hashchange', route);
   route();

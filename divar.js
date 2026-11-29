@@ -173,10 +173,36 @@
       if (typeof o.description === 'string' && o.description.length > 25) acc.texts.push(o.description);
       for (const k in o) { const v = o[k]; if (typeof v === 'string' && /business|user_?type|seller|poster_?type/i.test(k)) acc.biz.push(v); if (typeof v === 'string' && /divarcdn\.com\/.+\.(jpe?g|webp|png)/i.test(v)) acc.images.push(v); else walk(v, depth + 1); }
     })(j, 0);
+    // ساختار ۱۴۰۵ دیوار: شهر، محله و دسته در seo/webengage؛ زیرعنوان «… پیش در شهر، محله» در EXPANDABLE_SECTION
+    if (j && typeof j === 'object') {
+      const wi = j.seo?.web_info || j.seo?.post_seo_schema?.web_info;
+      if (wi) { acc.city = acc.city || wi.city_persian || ''; acc.district = acc.district || wi.district_persian || ''; acc.catFa = acc.catFa || wi.category_slug_persian || ''; if (!acc.title && wi.title) acc.title = wi.title; }
+      if (j.webengage?.category) acc.cat = acc.cat || j.webengage.category;
+      if (!acc.cat && j.analytics?.category) acc.cat = j.analytics.category;
+    }
+    (function crumbs(o, depth) {
+      if (!o || typeof o !== 'object' || depth > 8) return;
+      if (Array.isArray(o)) return o.forEach(x => crumbs(x, depth + 1));
+      if (o.widget_type === 'BREADCRUMB' && o.data) (o.data.parent_items || []).forEach(p => p?.title && acc.crumbs.push(p.title));
+      if (o.widget_type === 'EXPANDABLE_SECTION' && typeof o.data?.title === 'string' && /پیش\s*در\s/.test(o.data.title)) acc.subtitle = acc.subtitle || o.data.title;
+      for (const k in o) if (o[k] && typeof o[k] === 'object') crumbs(o[k], depth + 1);
+    })(j, 0);
     if (!acc.title && j && j.seo && j.seo.title) acc.title = j.seo.title;
+    if (/^(سایت\s*)?دیوار$/.test(String(acc.title || '').trim())) acc.title = '';   // عنوان عمومی صفحه، نه آگهی
     return acc;
   }
-  const newAcc = () => ({ title: '', subtitle: '', pairs: [], texts: [], images: [], labels: [], desc: [], carousel: [], biz: [] });
+  const newAcc = () => ({ title: '', subtitle: '', pairs: [], texts: [], images: [], labels: [], desc: [], carousel: [], biz: [], crumbs: [], city: '', district: '', cat: '', catFa: '' });
+  /* دسته دیوار ← نوع معامله و نوع ملک ما. مثال: apartment-sell، apartment-rent، house-villa-sell، plot-old، presell، shop-rent */
+  W.fromCategory = function (cat, catFa) {
+    const c = String(cat || ''), f = String(catFa || ''), o = {};
+    if (/presell|پیش.?فروش/.test(c + f)) { o.deal = 'misc'; o.misc_kind = 'presale'; }
+    else if (/-rent$|rent|اجاره|رهن/.test(c + ' ' + f)) o.deal = 'rent';
+    else if (/-sell$|sell|plot|فروش/.test(c + ' ' + f)) o.deal = 'sale';
+    o.ptype = /apartment|آپارتمان/.test(c + f) ? 'apartment' : /house-villa|villa|ویلا|خانه/.test(c + f) ? 'villa' : /plot|old|زمین|کلنگی/.test(c + f) ? 'land'
+      : /shop|commercial|مغازه|تجاری/.test(c + f) ? 'commercial' : /office|دفتر|اداری/.test(c + f) ? 'office' : /industrial|agricultur|کشاورزی|صنعتی|باغ/.test(c + f) ? 'garden' : null;
+    for (const k in o) if (o[k] == null) delete o[k];
+    return o;
+  };
   const decodeHtml = t => t.replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#(\d+);/g, (_, n) => String.fromCharCode(+n));
   // پشتیبان: خواندن از خود صفحه آگهی در دیوار (JSON داخل صفحه، و اگر نبود متن قابل دیدن صفحه)
   function fromHtml(html, acc) {
@@ -206,12 +232,20 @@
     }
     if (gone) throw new Error('این آگهی در دیوار پیدا نشد (شاید حذف شده)');
     if (!got) { const x = new Error(W.bridgeOn() ? 'دیوار جواب نداد (اگر VPN روشن است خاموشش کنید)' : 'دیوار اجازه خواندن مستقیم نداد'); x.blocked = true; throw x; }
-    const { title, subtitle, pairs, texts, images, labels, desc, carousel, biz } = acc;
+    const { title, subtitle, pairs, texts, images, labels, desc, carousel, biz, crumbs, city, district, cat, catFa } = acc;
     // فقط متن اصلی آگهی (نه متن مخصوص گوگل یا تکرارها)
     const mainDesc = desc.length ? desc.join('\n\n') : (texts.filter(t => t.length < 4000 && !/^\s*آگهی\s.{2,90}\sدر دیوار/.test(t)).sort((a, b) => b.length - a.length)[0] || '');
     const raw = [title, subtitle, ...pairs.map(([k, v]) => `${k}: ${v}`), ...labels.filter(x => x !== title), mainDesc].join('\n');
     const out = W.parseAdText(raw, pairs);
     if (title) out.title = title;
+    // دسته و محل از خود دیوار (دقیق‌تر از حدس زدن از متن)
+    Object.assign(out, W.fromCategory(cat, catFa || crumbs.slice(-1)[0]));
+    if (out.deal !== 'misc') delete out.misc_kind;
+    if (out.ptype === 'land') { out.land_area = out.land_area || out.area; if (out.land_area === out.area) out.area = null; }
+    if (city) out.city = city;
+    if (district) out.district = district;
+    out._cat = cat || '';
+    out._realEstate = crumbs.length ? crumbs.includes('املاک') : !cat || /apartment|villa|plot|presell|office|shop|industrial|suite|real.?estate/.test(cat);
     out.description = W.cleanDesc(mainDesc).slice(0, 3800);
     out._images = W.cleanImages(carousel.length ? carousel : images);
     out._biz = biz;

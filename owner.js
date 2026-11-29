@@ -4,6 +4,68 @@
 
 const TIER_KEYS = ['silver', 'gold', 'platinum'];
 const HUES = [210, 145, 30, 280, 350, 180, 55, 320, 100, 250];   // رنگ کادر هر بنگاه
+
+/* بخش «شهر و محله ثابت» و «لوگو و رنگ» برای یک بنگاه (slug === 'main' یعنی بنگاه خود شما) */
+function brandAreaHTML(slug, x) {
+  const b = x.brand || {};
+  return `<details class="small" data-ba><summary style="cursor:pointer"><b>🏙️ شهر، محله، لوگو و رنگ</b> <span class="muted">${esc([x.city, x.district].filter(Boolean).join('، ') || 'شهر و محله تعیین نشده')}${b.logo || b.accent ? ' · برند اختصاصی دارد' : ''}</span></summary>
+    <div class="stack" style="margin-top:8px">
+      <b>شهر و محله ثابت</b>
+      <p class="muted" style="margin:0">همه آگهی‌هایی که از دیوار برای این بنگاه می‌آید (خودکار یا دستی) همین شهر و محله را می‌گیرد. محل دقیق خود دیوار در «آدرس دقیق» نوشته می‌شود.</p>
+      <div class="grid2"><input data-city placeholder="شهر (مثلا کرج)" value="${esc(x.city || '')}"><input data-dist placeholder="محله (مثلا فردیس)" value="${esc(x.district || '')}"></div>
+      <label class="check"><input type="checkbox" data-drafts checked> پیش‌نویس‌های فعلی (منتشرنشده) هم همین شهر و محله را بگیرند</label>
+      <button class="btn sm" data-areasave style="align-self:flex-start">ذخیره شهر و محله</button>
+      <hr style="border:none;border-top:1px solid var(--line);width:100%;margin:4px 0">
+      <b>لوگو و رنگ اختصاصی</b>
+      <p class="muted" style="margin:0">روی سایت این بنگاه (برای مشتری‌ها، مشاوران و مدیرش) نمایش داده می‌شود.</p>
+      <div class="row" style="gap:10px;align-items:center">
+        <div data-prev style="width:64px;height:64px;border-radius:50%;overflow:hidden;background:var(--sunk);display:grid;place-items:center;flex:none">${b.logo ? `<img src="${esc(b.logo)}" style="width:100%;height:100%;object-fit:cover">` : '<span class="muted">لوگو</span>'}</div>
+        <label class="btn sm">انتخاب عکس لوگو<input type="file" accept="image/*" data-logo hidden></label>
+        <button class="btn sm" data-pick type="button">رنگ‌ها را از لوگو بردار</button></div>
+      <div class="row" style="gap:12px;flex-wrap:wrap">
+        <label class="row" style="gap:6px">پس‌زمینه <input type="color" data-bg value="${esc(b.bg || '#f6f4ef')}" style="width:48px;height:32px;padding:0"></label>
+        <label class="row" style="gap:6px">رنگ اصلی <input type="color" data-acc value="${esc(b.accent || '#0f5c4d')}" style="width:48px;height:32px;padding:0"></label>
+        <div data-swatch style="flex:1;min-width:140px;border-radius:10px;padding:8px 10px;font-weight:700"></div></div>
+      <div class="row"><button class="btn sm primary" data-brandsave>ذخیره لوگو و رنگ</button>${b.logo || b.accent ? '<button class="btn sm ghost" data-brandclear style="color:var(--bad)">برگرداندن به ظاهر پیش‌فرض</button>' : ''}</div>
+    </div></details>`;
+}
+// عکس → مربع ۵۱۲ پیکسلی PNG (base64) + پیشنهاد دو رنگ (رایج‌ترین رنگ = پس‌زمینه، پررنگ‌ترین رنگ متفاوت = رنگ اصلی)
+async function readLogo(file) {
+  const bm = await createImageBitmap(file), S = 512, c = document.createElement('canvas'); c.width = c.height = S;
+  const x = c.getContext('2d'), k = Math.min(S / bm.width, S / bm.height), w = bm.width * k, h = bm.height * k; x.drawImage(bm, (S - w) / 2, (S - h) / 2, w, h);
+  // دسته‌بندی رنگ‌ها در خانه‌های درشت و میانگین واقعی هر خانه
+  const px = x.getImageData(0, 0, S, S).data, hist = new Map();
+  for (let i = 0; i < px.length; i += 16) {
+    if (px[i + 3] < 200) continue; const r = px[i], g = px[i + 1], bl = px[i + 2], k2 = (r >> 5) + ',' + (g >> 5) + ',' + (bl >> 5);
+    const o = hist.get(k2) || { n: 0, s: [0, 0, 0] }; o.n++; o.s[0] += r; o.s[1] += g; o.s[2] += bl; hist.set(k2, o);
+  }
+  const cols = [...hist.values()].map(o => ({ c: o.s.map(v => v / o.n), n: o.n })).sort((a, b) => b.n - a.n);
+  const sat = c => { const mx = Math.max(...c), mn = Math.min(...c); return mx ? (mx - mn) / mx : 0; };
+  const lum = c => (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) / 255;
+  // پس‌زمینه: رایج‌ترین رنگ غیرسفید (سفید معمولا حاشیه عکس است)
+  const bgC = (cols.find(o => !(o.c[0] > 225 && o.c[1] > 225 && o.c[2] > 225)) || cols[0])?.c || [246, 244, 239];
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  // رنگ اصلی: پررنگ، نه خیلی روشن و نه خیلی تیره، و متفاوت با پس‌زمینه
+  const cand = cols.filter(o => dist(o.c, bgC) > 80 && sat(o.c) > .3 && lum(o.c) > .25 && lum(o.c) < .78);
+  const accC = (cand.sort((a, b) => b.n * sat(b.c) - a.n * sat(a.c))[0] || cols.find(o => dist(o.c, bgC) > 80) || { c: [15, 92, 77] }).c;
+  const b64 = c.toDataURL('image/png').split(',')[1];
+  const hx = a => '#' + a.map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
+  return { b64, url: c.toDataURL('image/png'), bg: hx(bgC), accent: hx(accC) };
+}
+function bindBrandArea(root, slug, x, act) {
+  const box = $('[data-ba]', root); if (!box) return; let logo = null;
+  const sw = () => { const t = themeFrom($('[data-bg]', box).value, $('[data-acc]', box).value); const s = $('[data-swatch]', box); if (t) { s.style.background = t.vars.bg; s.style.color = t.vars.ink; s.style.border = '2px solid ' + t.vars.accent; s.innerHTML = `پیش‌نمایش <span style="background:${t.vars.accent};color:${t.vars['accent-ink']};padding:2px 8px;border-radius:8px">دکمه</span>`; } };
+  $('[data-bg]', box).addEventListener('input', sw); $('[data-acc]', box).addEventListener('input', sw); sw();
+  $('[data-logo]', box).addEventListener('change', async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try { logo = await readLogo(f); $('[data-prev]', box).innerHTML = `<img src="${logo.url}" style="width:100%;height:100%;object-fit:cover">`; $('[data-bg]', box).value = logo.bg; $('[data-acc]', box).value = logo.accent; sw(); toast('لوگو خوانده شد و رنگ‌ها از آن برداشته شد؛ اگر خواستید رنگ‌ها را عوض کنید'); }
+    catch { toast('این عکس خوانده نشد'); }
+  });
+  $('[data-pick]', box).addEventListener('click', () => { if (!logo) return toast('اول عکس لوگو را انتخاب کنید'); $('[data-bg]', box).value = logo.bg; $('[data-acc]', box).value = logo.accent; sw(); });
+  $('[data-areasave]', box).addEventListener('click', e => act(e.target, async () => { const n = await DB.owner.setArea(slug, { city: $('[data-city]', box).value, district: $('[data-dist]', box).value }, $('[data-drafts]', box).checked); if (n) toast(`${fa(n)} پیش‌نویس به‌روز شد`, 3000); }, 'شهر و محله ذخیره شد'));
+  $('[data-brandsave]', box).addEventListener('click', e => act(e.target, () => DB.owner.setBrand(slug, { logoB64: logo?.b64, keepLogo: x.brand?.logo || '', bg: $('[data-bg]', box).value, accent: $('[data-acc]', box).value }), 'لوگو و رنگ ذخیره شد'));
+  $('[data-brandclear]', box)?.addEventListener('click', e => { if (confirm('لوگو و رنگ اختصاصی برداشته شود؟')) act(e.target, () => DB.owner.setBrand(slug, { clear: true }), 'به ظاهر پیش‌فرض برگشت'); });
+}
 const siteOf = slug => location.origin + location.pathname + '?a=' + slug;
 // «۱۲»، «۱۲٫۵»، «12.5» → عدد (میلیون تومان)
 const millions = s => parseFloat(String(s ?? '').replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[٫/]/g, '.').replace(/[^\d.]/g, '')) || 0;
@@ -31,12 +93,15 @@ async function panelAgencies(pt) {
       <div class="stat"><small>نیاز به تمدید</small><b style="color:${list.length - nActive ? 'var(--bad)' : ''}">${fa(list.length - nActive)}</b></div>
       <div class="stat"><small>جمع دریافتی</small><b>${income ? tomanTxt(income) : '۰'}</b></div>
     </div>
+    <div class="card stack" id="ag-main" style="margin-bottom:12px"><b>🏠 بنگاه خود شما (${esc(CFG.name || 'بنگاه اصلی')})</b>${brandAreaHTML('main', reg.main || {})}</div>
     <div id="ag-new-out"></div>
     <details class="card" style="margin-bottom:12px" ${list.length ? '' : 'open'}><summary style="cursor:pointer"><b>${I.plus.replace('<svg', '<svg style="width:16px;height:16px;vertical-align:-3px"')} بنگاه جدید</b></summary>
       <form class="stack" id="ag-new" style="margin-top:10px">
         <div class="grid2"><label class="f"><span>نام بنگاه</span><input name="name" required placeholder="مثلا املاک وطن"></label>
           <label class="f"><span>نام انگلیسی (در آدرس سایت)</span><input name="slug" required dir="ltr" placeholder="vatan" pattern="[a-z][a-z0-9-]{2,24}"></label>
           <label class="f"><span>تلفن دفتر</span><input name="phone" inputmode="tel"></label>
+          <label class="f"><span>شهر ثابت آگهی‌ها</span><input name="city" placeholder="مثلا کرج"></label>
+          <label class="f"><span>محله ثابت آگهی‌ها</span><input name="district" placeholder="مثلا فردیس"></label>
           <label class="f"><span>سطح اشتراک</span><select name="tier">${opts(TIER_KEYS.map(k => [k, tiers[k].name]), 'silver')}</select></label></div>
         <b class="small">مدیر بنگاه</b>
         <div class="grid3"><input name="bname" required placeholder="نام و نام خانوادگی"><input name="bphone" inputmode="tel" placeholder="موبایل"><input name="bpw" required minlength="6" dir="ltr" placeholder="رمز برای او" autocomplete="off"></div>
@@ -64,6 +129,7 @@ async function panelAgencies(pt) {
           <button class="btn sm" data-copysite>کپی لینک سایت برای مشتری‌ها</button>
           ${O.hasToken(slug) ? '<button class="btn sm" data-invite>لینک دعوت مدیر بنگاه</button>' : ''}</div>
         ${O.hasToken(slug) ? '' : agencyTokenBox(slug, x)}
+        ${brandAreaHTML(slug, x)}
         <details class="small"><summary style="cursor:pointer"><b>📍 محدوده دیوار</b> <span class="muted">(${fa((x.searches || []).length)} جستجو)</span></summary>
           <div class="stack" style="margin-top:6px"><div class="chips">${(x.searches || []).map(s => `<a class="chip" target="_blank" rel="noopener" href="${esc(s.url)}">${esc(s.name)}</a>`).join('') || '<span class="muted">هنوز محدوده‌ای تعیین نشده؛ دیده‌بان این بنگاه کار نمی‌کند</span>'}</div>
           <textarea data-srch rows="3" dir="auto" placeholder="هر خط: نام محدوده و لینک جستجو در دیوار">${esc((x.searches || []).map(s => s.name + ' ' + s.url).join('\n'))}</textarea>
@@ -123,12 +189,14 @@ async function panelAgencies(pt) {
       try { showInviteBox(out, REG.tenants[slug], await O.bossInvite(slug, pw)); } catch (err) { toast(err.message, 5000); } finally { e.target.disabled = false; }
     });
     bindTokenBox(card, slug, null, reload);
+    bindBrandArea(card, slug, REG.tenants[slug], act);
   });
+  bindBrandArea($('#ag-main'), 'main', reg.main || {}, act);
   $('#ag-new').addEventListener('submit', async e => {
     e.preventDefault(); const f = e.target, b = $('button', f);
     b.disabled = true; b.textContent = 'در حال ساخت مخزن‌ها و فایل‌ها…';
     try {
-      const r = await O.createTenant({ name: f.name.value.trim(), slug: f.slug.value.trim(), phone: f.phone.value.trim(), tier: f.tier.value, plan: f.plan.value, searches: parseSearches(f.searches.value), boss: { name: f.bname.value.trim(), phone: f.bphone.value.trim(), pw: f.bpw.value } });
+      const r = await O.createTenant({ name: f.name.value.trim(), slug: f.slug.value.trim(), phone: f.phone.value.trim(), tier: f.tier.value, plan: f.plan.value, city: f.city.value, district: f.district.value, searches: parseSearches(f.searches.value), boss: { name: f.bname.value.trim(), phone: f.bphone.value.trim(), pw: f.bpw.value } });
       REG = await O.registry();
       const box = $('#ag-new-out');
       box.innerHTML = `<div class="card stack" style="margin-bottom:12px;border-color:var(--accent)"><h3>✅ «${esc(f.name.value)}» ساخته شد — یک قدم مانده</h3>${agencyTokenBox(r.slug, REG.tenants[r.slug], true)}<div data-out></div></div>`;
