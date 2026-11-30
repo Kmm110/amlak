@@ -44,6 +44,21 @@ function delBuyerIn(d, id, me, isA) {
   if (!(isA || x.agent_id === me)) throw new Error('شما اجازه این کار را ندارید');
   d.buyers = d.buyers.filter(b => b.id !== id);
 }
+// فایل‌های دیواری که به یک مشاور سپرده شده: پیش‌نویس/آگهیِ وصل‌شده به ردیف دیوار به نام اوست
+const mineDivar = (d, me) => (d.divar || []).filter(x => x.listing_id && (d.listings || []).find(l => l.id === x.listing_id)?.agent_id === me);
+/* تکراری بودن با «متن» آگهی (مشاور لینک نمی‌دهد): لینک دیوارِ داخل متن، یا عنوان/شروع توضیحات که با فایل‌های مدیر یکی باشد */
+const sig = s => toEnDigits(String(s || '')).replace(/ي/g, 'ی').replace(/ك/g, 'ک').replace(/[^\p{L}\p{N}]+/gu, '');
+function seenTextIn(d, text, exceptId) {
+  const url = (String(text).match(/https?:\/\/(?:www\.)?divar\.ir\/v\/\S+/) || [])[0];
+  if (url) { const r = seenIn(d, url, exceptId); if (r) return r; }
+  const p = window.Divar ? Divar.parseAdText(text) : {}, t = sig(p.title), body = sig(text).slice(0, 400);
+  if (t.length < 8 && body.length < 40) return null;
+  const same = (title, desc) => (t.length >= 8 && sig(title) === t) || (body.length >= 60 && sig(desc).length >= 60 && (body.includes(sig(desc).slice(0, 60)) || sig(desc).includes(body.slice(0, 60))));
+  const row = (d.divar || []).find(x => same(x.title || x.parsed?.title, x.parsed?.description) && !(exceptId && x.listing_id === exceptId));
+  if (row) return { kind: 'list', id: row.listing_id || null };
+  const hit = (d.listings || []).find(l => l.id !== +exceptId && same(l.title, l.description));
+  return hit ? { kind: 'listing', id: hit.id } : null;
+}
 function seenIn(d, url, exceptId) {
   const t = Divar.tokenOf(url); if (!t) return null;
   const row = (d.divar || []).find(y => Divar.tokenOf(y.url) === t);
@@ -658,7 +673,12 @@ function GitHubDB() {
     // «فایل‌های دیوار»: لینک‌هایی که کارمندان پیدا می‌کنند، برای همه کارمندان
     nameOf(id) { const u = P?.staff.find(x => x.id === id); if (!u) return '—'; return u.role === 'admin' && id !== dev.uid && dev.uid !== ownerId() ? 'مدیر' : u.full_name; },
     // در بنگاه‌های مشترک، «محدوده» (جستجوهای دیوار) را فقط مدیر اصلی سامانه تعیین می‌کند
-    async divarList() { if (!staff()) deny(); await loadPriv(); return clone({ items: P.divar || [], searches: TENANT !== 'main' ? TEN?.searches || [] : P.divarSearches || [], ignore: P.divarIgnore || [], daily: P.divarDaily || null, week: weekSum(P.divarDays) }); },
+    // مشاور فقط فایل‌هایی را می‌بیند که مدیر به او سپرده (پیش‌نویسِ وصل‌شده به نام او)؛ جستجوها و سهمیه فقط برای مدیر
+    async divarList() {
+      if (!staff()) deny(); await loadPriv();
+      if (!admin()) return clone({ items: mineDivar(P, dev.uid), searches: [], ignore: [], daily: null, week: 0 });
+      return clone({ items: P.divar || [], searches: TENANT !== 'main' ? TEN?.searches || [] : P.divarSearches || [], ignore: P.divarIgnore || [], daily: P.divarDaily || null, week: weekSum(P.divarDays) });
+    },
     // ثبت یک آگهی دیوار + پیش‌نویس مخفی آن، در یک ذخیره (تا گیت‌هاب از تعداد زیاد ذخیره‌ها جلوگیری نکند)
     async divarImport(x, l, pv) {
       if (!admin()) deny();
@@ -692,6 +712,7 @@ function GitHubDB() {
     async setAi(conf) { if (!admin()) deny(); await mutate(d => { if (conf) d.ai = conf; else delete d.ai; }, 'تنظیم هوش مصنوعی', false); },
     // آیا این لینک دیوار قبلا دیده شده؟ (فهرست دیوار مدیر، کنار گذاشته‌ها، یا آگهی دیگری با همین لینک)
     async divarSeen(url, exceptId) { if (!staff()) deny(); await loadPriv(); return seenIn(P, url, exceptId); },
+    async divarSeenText(text, exceptId) { if (!staff()) deny(); await loadPriv(); return seenTextIn(P, text, exceptId); },
     // کار گروهی روی چند فایل دیوار در یک ذخیره: حذف، یا وضعیت/مشاور/شماره تماس/یادداشت/انتشار
     async divarBulk(ids, op) {
       if (!admin()) deny();
@@ -876,7 +897,7 @@ function DemoDB() {
       return new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(blob); });
     },
     nameOf(id) { return D.profiles.find(p => p.id === id)?.full_name || '—'; },
-    async divarList() { if (!isStaff()) deny(); return clone({ items: D.divar || [], ignore: D.divarIgnore || [], daily: D.divarDaily || null, searches: D.divarSearches || [{ name: 'آپارتمان فروشی تهران — فقط شخصی', url: 'https://divar.ir/s/tehran/buy-apartment?user_type=personal' }] }); },
+    async divarList() { if (!isStaff()) deny(); if (!isAdmin()) return clone({ items: mineDivar(D, uid), searches: [], ignore: [], daily: null, week: 0 }); return clone({ items: D.divar || [], ignore: D.divarIgnore || [], daily: D.divarDaily || null, searches: D.divarSearches || [{ name: 'آپارتمان فروشی تهران — فقط شخصی', url: 'https://divar.ir/s/tehran/buy-apartment?user_type=personal' }] }); },
     async divarAdd(x) {
       if (!isStaff()) deny(); D.divar = D.divar || []; const tok = Divar.tokenOf(x.url);
       if (tok && D.divar.some(y => Divar.tokenOf(y.url) === tok)) throw new Error('این آگهی قبلا در فهرست هست');
@@ -889,6 +910,7 @@ function DemoDB() {
     aiConf: () => D.ai || null,
     async setAi(conf) { if (!isAdmin()) deny(); if (conf) D.ai = conf; else delete D.ai; save(); },
     async divarSeen(url, exceptId) { return seenIn({ ...D, priv: Object.fromEntries((D.priv || []).map(p => [p.listing_id, p])) }, url, exceptId); },
+    async divarSeenText(text, exceptId) { return seenTextIn(D, text, exceptId); },
     async divarUpdate(id, patch) { const x = (D.divar || []).find(y => y.id === id); if (x) { Object.assign(x, patch); save(); } },
     async divarDelete(id) { const x = (D.divar || []).find(y => y.id === id); if (x && !isAdmin() && x.by !== uid) deny(); D.divar = (D.divar || []).filter(y => y.id !== id); if (x) D.divarIgnore = [Divar.tokenOf(x.url), ...(D.divarIgnore || [])]; save(); },
     async divarImport(x, l, pv) {
@@ -1212,6 +1234,14 @@ async function viewListing(id) {
    مشاور نمی‌تواند دوباره ثبتش کند؛ مدیر فقط هشدار می‌بیند. */
 async function dupGuard(url, exceptId = null) {
   let r = null; try { r = await DB.divarSeen?.(url, exceptId); } catch { }
+  return dupVerdict(r);
+}
+// همان بررسی، ولی با متن آگهی (مشاورها فقط متن می‌چسبانند)
+async function dupGuardText(text, exceptId = null) {
+  let r = null; try { r = await DB.divarSeenText?.(text, exceptId); } catch { }
+  return dupVerdict(r);
+}
+function dupVerdict(r) {
   if (!r) return true;
   const why = r.kind === 'listing' ? `قبلا با کد ${fa(r.id)} به‌عنوان آگهی ثبت شده است` : r.kind === 'ignored' ? 'قبلا برای مدیر بنگاه آمده و مدیر آن را کنار گذاشته است' : 'قبلا برای مدیر بنگاه در «فایل‌های دیوار» آمده است';
   if (!isAdmin()) { toast('⛔ این آگهی تکراری است: ' + why + '. اولویت با مدیر بنگاه است و شما نمی‌توانید دوباره ثبتش کنید.', 7000); return false; }
@@ -1798,13 +1828,14 @@ async function panelDivar(pt) {
       <div class="small" id="wst"></div>
       <p class="small muted" style="margin:0">تا وقتی اپ روی همین دستگاه باز است (مثلا کامپیوتر دفتر)، «جستجوهای آماده» پایین صفحه مرتب بررسی می‌شوند. همه آگهی‌های آن جستجوها (آگهی‌های فعلی و هر آگهی تازه) این‌جا اضافه می‌شوند و اعلان می‌آید. پیش‌نویس‌ها <b>مخفی</b> می‌مانند تا شما مشاور را انتخاب کنید و «انتشار» را بزنید.</p>
     </div>` : ''}
-    <form class="card stack" id="dvf"><h3>افزودن آگهی از دیوار</h3>
-      <p class="small muted" style="margin:0">آگهی شخصی خوبی در دیوار دیدید؟ لینکش را اینجا بگذارید تا بقیه هم ببینند و کسی با مالک تماس بگیرد.</p>
+    ${isAdmin() ? `<form class="card stack" id="dvf"><h3>افزودن آگهی از دیوار</h3>
+      <p class="small muted" style="margin:0">آگهی شخصی خوبی در دیوار دیدید؟ لینکش را اینجا بگذارید تا به فهرست اضافه شود.</p>
       <input name="url" required placeholder="لینک آگهی در دیوار" dir="ltr" inputmode="url">
       <textarea name="text" rows="2" placeholder="(اختیاری) متن آگهی را هم کپی کنید و اینجا بچسبانید تا مشخصات خودکار خوانده شود"></textarea>
       <input name="note" placeholder="یادداشت (اختیاری) مثلا: مالک شخصی است">
-      <button class="btn primary">افزودن به فهرست</button></form>
-    ${searches.length || isAdmin() ? `<div class="card stack" style="margin-top:12px"><b>${TENANT !== 'main' ? 'محدوده دیوار بنگاه شما' : 'جستجوهای آماده در دیوار'}</b>
+      <button class="btn primary">افزودن به فهرست</button></form>`
+    : `<div class="card small">📂 این‌ها فایل‌های دیواری است که مدیر بنگاه به شما سپرده است. هر فایل یک پیش‌نویس به نام شما دارد؛ با مالک تماس بگیرید، آگهی را کامل کنید و وضعیتش را عوض کنید.</div>`}
+    ${isAdmin() ?`<div class="card stack" style="margin-top:12px"><b>${TENANT !== 'main' ? 'محدوده دیوار بنگاه شما' : 'جستجوهای آماده در دیوار'}</b>
       <div class="chips">${searches.map((x, i) => `<a class="chip" target="_blank" rel="noopener" href="${esc(x.url)}">${esc(x.name)}</a>${canSearch ? `<button class="chip" data-rs="${i}" aria-label="حذف" style="color:var(--bad)">×</button>` : ''}`).join('') || `<span class="small muted">${TENANT !== 'main' ? 'هنوز محدوده‌ای برای بنگاه شما تعیین نشده؛ با پشتیبانی سامانه تماس بگیرید' : 'هنوز جستجویی ذخیره نشده'}</span>`}</div>
       ${TENANT !== 'main' ? '<p class="small muted" style="margin:0">این محدوده را مدیر سامانه تعیین می‌کند و دیده‌بان فقط از همین‌ها آگهی می‌آورد. برای افزودن محدوده دیگر، تب «تعرفه‌ها» را ببینید.</p>' : ''}
       ${canSearch ? `<form class="row" id="dss"><input name="name" placeholder="نام (مثلا: آپارتمان فروشی سعادت‌آباد)" style="flex:2;min-width:160px"><input name="url" placeholder="لینک جستجو در دیوار" dir="ltr" style="flex:3;min-width:160px"><button class="btn sm">ذخیره</button></form>
@@ -1932,7 +1963,7 @@ async function panelDivar(pt) {
       const r = await Notification.requestPermission(); toast(r === 'granted' ? 'اعلان فعال شد' : 'اجازه اعلان داده نشد');
     });
   }
-  $('#dvf').addEventListener('submit', async e => {
+  $('#dvf')?.addEventListener('submit', async e => {
     e.preventDefault(); const f = e.target, b = $('button', f), url = f.url.value.trim(), text = f.text.value.trim();
     if (!Divar.tokenOf(url)) return toast('لینک آگهی دیوار درست نیست');
     if (!await dupGuard(url)) return;
@@ -2037,8 +2068,8 @@ async function viewEdit(arg) {
   <form id="ef" class="stack" novalidate>
     <details class="card" id="imp"${isNew ? ' open' : ''}><summary style="cursor:pointer"><b>📥 پر کردن خودکار از دیوار</b></summary>
       <div class="stack" style="margin-top:10px">
-        <input id="impUrl" placeholder="لینک آگهی در دیوار" dir="ltr" inputmode="url">
-        <textarea id="impText" rows="3" placeholder="اگر لینک کار نکرد: متن آگهی را در دیوار کپی کنید و اینجا بچسبانید"></textarea>
+        ${admin ? '<input id="impUrl" placeholder="لینک آگهی در دیوار" dir="ltr" inputmode="url">' : ''}
+        <textarea id="impText" rows="3" placeholder="${admin ? 'اگر لینک کار نکرد: متن آگهی را در دیوار کپی کنید و اینجا بچسبانید' : 'متن آگهی را در دیوار کپی کنید و اینجا بچسبانید'}"></textarea>
         <button type="button" class="btn" id="impGo">پر کردن فیلدها</button>
         ${window.Divar?.bridgeOn() ? '<div class="small" style="color:var(--ok)">✅ کمک‌یار دیوار روی این مرورگر نصب است</div>' : '<div class="small" style="color:var(--warn)">⚠️ برای خواندن از دیوار، «کمک‌یار دیوار» روی این مرورگر نصب نیست — <a href="#helper">راهنمای نصب (یک بار، ۲ دقیقه)</a></div>'}
         <p class="small muted" style="margin:0">فقط آگهی مالکانی را وارد کنید که با آن‌ها هماهنگ کرده‌اید. بعد از پر شدن، همه فیلدها را یک بار بررسی کنید.</p>
@@ -2070,7 +2101,7 @@ async function viewEdit(arg) {
         <label class="f"><span>تلفن مالک</span><input name="owner_phone" inputmode="tel" value="${esc(priv.owner_phone || '')}"></label></div>
       <label class="f"><span>آدرس دقیق</span><input name="exact_address" value="${esc(priv.exact_address || '')}"></label>
       <label class="f"><span>یادداشت داخلی</span><textarea name="notes" rows="2">${esc(priv.notes || '')}</textarea></label>
-      <label class="f"><span>لینک آگهی منبع در دیوار (اختیاری)</span><input name="source_url" dir="ltr" value="${esc(priv.source_url || '')}"></label>
+      ${admin ? '' : '<!-- مشاور لینک دیوار وارد نمی‌کند -->'}<label class="f"${admin ? '' : ' hidden'}><span>لینک آگهی منبع در دیوار (اختیاری)</span><input name="source_url" dir="ltr" value="${esc(priv.source_url || '')}"${admin ? '' : ' readonly'}></label>
       ${isNew ? '' : `<div class="small muted">تاریخ ثبت: ${fullDate(l.created_at)} · آخرین ویرایش: ${fullDate(l.updated_at || l.created_at)}</div>`}
     </div>
     ${admin ? `<div class="card stack"><h3>تنظیمات ادمین</h3>
@@ -2101,9 +2132,10 @@ async function viewEdit(arg) {
     return n;
   };
   $('#impGo').addEventListener('click', async () => {
-    const url = $('#impUrl').value.trim(), text = $('#impText').value.trim(), b = $('#impGo');
+    const url = ($('#impUrl')?.value || '').trim(), text = $('#impText').value.trim(), b = $('#impGo');
     if (!url && !text) return toast('لینک یا متن آگهی را وارد کنید');
     if (url && !await dupGuard(url, isNew ? null : l.id)) return;
+    if (!admin && text && !await dupGuardText(text, isNew ? null : l.id)) return;   // مشاور: تکراری بودن با متن
     b.disabled = true; b.textContent = 'در حال خواندن…';
     let d = {}, fromLink = false;
     try {
