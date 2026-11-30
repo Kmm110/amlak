@@ -28,6 +28,22 @@ function applyArea(d) {
 /* کار گروهی روی فایل‌های دیوار (مشترک بین حالت واقعی و نمایشی).
    op.del: حذف ردیف‌ها + پیش‌نویس مخفی‌شان (آگهی منتشرشده می‌ماند) و جلوگیری از اضافه شدن دوباره.
    در غیر این صورت: status، agent_id، contact_phone ('' یعنی پاک کردن)، note، publish روی آگهی وصل‌شده. */
+/* ذخیره مشتری (مشترک بین حالت واقعی و نمایشی). مشاور فقط مشتری خودش را عوض می‌کند؛ مدیر می‌تواند مشتری را به مشاور دیگری بسپارد. */
+function saveBuyerIn(d, b, me, isA) {
+  d.buyers = d.buyers || []; const t = new Date().toISOString();
+  if (b.id) {
+    const i = d.buyers.findIndex(x => x.id === b.id), old = d.buyers[i];
+    if (!old || !(isA || old.agent_id === me)) throw new Error('شما اجازه این کار را ندارید');
+    return d.buyers[i] = { ...old, ...b, agent_id: isA && b.agent_id ? b.agent_id : old.agent_id, updated_at: t };
+  }
+  const n = { status: 'active', temp: 'warm', log: [], dismissed: [], sent: [], ...b, id: uid8(), agent_id: isA && b.agent_id ? b.agent_id : me, created_at: t, updated_at: t };
+  d.buyers.unshift(n); return n;
+}
+function delBuyerIn(d, id, me, isA) {
+  const x = (d.buyers || []).find(b => b.id === id); if (!x) return;
+  if (!(isA || x.agent_id === me)) throw new Error('شما اجازه این کار را ندارید');
+  d.buyers = d.buyers.filter(b => b.id !== id);
+}
 function seenIn(d, url, exceptId) {
   const t = Divar.tokenOf(url); if (!t) return null;
   const row = (d.divar || []).find(y => Divar.tokenOf(y.url) === t);
@@ -136,7 +152,8 @@ function ago(d) {
   return new Date(d).toLocaleDateString('fa-IR');
 }
 const toInt = s => { const n = toNum(s); return n != null && /^[^\d۰-۹٠-٩]*[-−]/.test(String(s)) ? -n : n; };
-const waPhone = p => { const d = String(toNum(p) ?? ''); return d.startsWith('0') ? '98' + d.slice(1) : d; };
+// شماره ایران برای واتس‌اپ: ۰۹۱۲… یا ۹۱۲… یا +۹۸۹۱۲… ← ۹۸۹۱۲…
+const waPhone = p => { const d = toEnDigits(String(p ?? '')).replace(/[^0-9]/g, ''); return d.startsWith('0098') ? d.slice(2) : d.startsWith('98') ? d : d.startsWith('0') ? '98' + d.slice(1) : d.length === 10 && d.startsWith('9') ? '98' + d : d; };
 function toast(msg, ms = 2600) {
   $('.toast')?.remove();
   const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.append(t);
@@ -401,6 +418,15 @@ function GitHubDB() {
           x.history = [{ at: new Date().toISOString(), plan, days, tier: x.tier, price: (({ ...DEF_TIERS[x.tier]?.prices, ...(r.tiers?.[x.tier]?.prices || {}) })[plan]) || 0 }, ...(x.history || [])].slice(0, 100);
         });
       },
+      // کلید هوش مصنوعی برای بنگاه خود شما و همه بنگاه‌های زیرمجموعه (در اطلاعات محرمانه هر بنگاه ذخیره می‌شود)
+      async setAiAll(conf) {
+        guardOwner(); await mutate(d => { if (conf) d.ai = conf; else delete d.ai; }, 'تنظیم هوش مصنوعی', false);
+        const reg = (await regGet()).data; let n = 1, bad = [];
+        for (const [slug, x] of Object.entries(reg.tenants || {})) {
+          try { await tMutate(x.privateRepo, d => { if (conf) d.ai = conf; else delete d.ai; return 1; }, 'تنظیم هوش مصنوعی'); n++; } catch { bad.push(x.name); }
+        }
+        return { n, bad };
+      },
       async setSearches(slug, list) { guardOwner(); await regMutate(r => { r.tenants[slug].searches = list.filter(s => s?.url); }); },
       /* شهر و محله ثابت؛ slug === 'main' یعنی بنگاه خود مدیر اصلی. با drafts، پیش‌نویس‌های مخفی فعلی هم همین را می‌گیرند. */
       async setArea(slug, area, drafts) {
@@ -657,6 +683,13 @@ function GitHubDB() {
       }, 'فایل دیوار', false));
     },
     async divarUpdate(id, patch) { if (!staff()) deny(); await mutate(d => { const x = (d.divar || []).find(y => y.id === id); if (x) Object.assign(x, patch, { by_status: dev.uid, at_status: new Date().toISOString() }); }, 'فایل دیوار', false); },
+    // ---- دفتر مشتری‌ها (خریدار/مستأجر): مدیر همه را می‌بیند، مشاور فقط مشتری‌های خودش ----
+    async buyers() { if (!staff()) deny(); await loadPriv(); return clone((P.buyers || []).filter(b => admin() || b.agent_id === dev.uid)); },
+    async saveBuyer(b) { if (!staff()) deny(); return clone(await mutate(d => saveBuyerIn(d, b, dev.uid, admin()), 'مشتری ' + (b.name || ''), false)); },
+    async deleteBuyer(id) { if (!staff()) deny(); await mutate(d => delBuyerIn(d, id, dev.uid, admin()), 'حذف مشتری', false); },
+    // تنظیم هوش مصنوعی بنگاه (کلید فقط در اطلاعات محرمانه بنگاه نگه داشته می‌شود، نه در کد سایت)
+    aiConf: () => P?.ai || null,
+    async setAi(conf) { if (!admin()) deny(); await mutate(d => { if (conf) d.ai = conf; else delete d.ai; }, 'تنظیم هوش مصنوعی', false); },
     // آیا این لینک دیوار قبلا دیده شده؟ (فهرست دیوار مدیر، کنار گذاشته‌ها، یا آگهی دیگری با همین لینک)
     async divarSeen(url, exceptId) { if (!staff()) deny(); await loadPriv(); return seenIn(P, url, exceptId); },
     // کار گروهی روی چند فایل دیوار در یک ذخیره: حذف، یا وضعیت/مشاور/شماره تماس/یادداشت/انتشار
@@ -850,6 +883,11 @@ function DemoDB() {
       const n = { ...x, id: 'dv' + (++D.seq), by: uid, at: new Date().toISOString(), status: 'new' }; D.divar.unshift(n); save(); return clone(n);
     },
     async divarBulk(ids, op) { if (!isAdmin()) deny(); const r = bulkApply(D, ids, op, uid); save(); return r; },
+    async buyers() { if (!isStaff()) deny(); return clone((D.buyers || []).filter(b => isAdmin() || b.agent_id === uid)); },
+    async saveBuyer(b) { if (!isStaff()) deny(); const r = saveBuyerIn(D, b, uid, isAdmin()); save(); return clone(r); },
+    async deleteBuyer(id) { delBuyerIn(D, id, uid, isAdmin()); save(); },
+    aiConf: () => D.ai || null,
+    async setAi(conf) { if (!isAdmin()) deny(); if (conf) D.ai = conf; else delete D.ai; save(); },
     async divarSeen(url, exceptId) { return seenIn({ ...D, priv: Object.fromEntries((D.priv || []).map(p => [p.listing_id, p])) }, url, exceptId); },
     async divarUpdate(id, patch) { const x = (D.divar || []).find(y => y.id === id); if (x) { Object.assign(x, patch); save(); } },
     async divarDelete(id) { const x = (D.divar || []).find(y => y.id === id); if (x && !isAdmin() && x.by !== uid) deny(); D.divar = (D.divar || []).filter(y => y.id !== id); if (x) D.divarIgnore = [Divar.tokenOf(x.url), ...(D.divarIgnore || [])]; save(); },
@@ -940,7 +978,7 @@ let RID = 0;
 async function route() {
   const my = ++RID, hash = location.hash;
   const [name, arg] = (location.hash.slice(1) || 'sale').split('/');
-  renderChrome(['l', 'agent'].includes(name) ? (S.lastList || 'sale') : name === 'd' ? 'designs' : ['edit', 'dedit'].includes(name) ? 'panel' : name);
+  renderChrome(['l', 'agent'].includes(name) ? (S.lastList || 'sale') : name === 'd' ? 'designs' : ['edit', 'dedit', 'buyer'].includes(name) ? 'panel' : name);
   window.scrollTo(0, 0);
   const v = view();
   v.innerHTML = '<div class="spin"></div>';
@@ -957,6 +995,7 @@ async function route() {
       case 'panel': isStaff() ? (subState().ok ? await viewPanel(arg) : viewExpired()) : S.me ? viewPending() : go('login'); break;
       case 'edit': isStaff() ? (subState().ok ? await viewEdit(arg) : viewExpired()) : go('login'); break;
       case 'dedit': isAdmin() ? await viewDesignEdit(arg) : go('designs'); break;
+      case 'buyer': isStaff() ? (subState().ok ? await viewBuyer(arg || 'new') : viewExpired()) : go('login'); break;
       case 'helper': viewHelper(); break;
       default: go('sale');
     }
@@ -1232,6 +1271,9 @@ function adTextCard(box, l, a) {
       <label class="f"><span>عنوان (دیوار حداکثر ۵۰ حرف می‌پذیرد)</span><div class="row" style="flex-wrap:nowrap"><input readonly id="adT"><button type="button" class="btn sm" id="cpT">${I.copy} کپی</button></div></label>
       <label class="f"><span>متن آگهی</span><textarea readonly id="adB" rows="12" style="min-height:220px"></textarea></label>
       <button type="button" class="btn primary" id="cpB">${I.copy} کپی متن</button>
+      <div class="row" style="gap:6px;flex-wrap:wrap">${typeof aiOn === 'function' && aiOn() ? '<button type="button" class="btn sm" id="aiW">✨ نوشتن متن و کپشن با هوش مصنوعی</button>' : ''}
+        <button type="button" class="btn sm" id="psS">📱 ساخت استوری</button><button type="button" class="btn sm" id="psP">🖼 ساخت پست</button><button type="button" class="btn sm" id="psC">📄 کاتالوگ PDF</button></div>
+      <div id="aiOut"></div>
       ${photoUrls(l).length ? `<div class="stack" style="gap:6px;padding:10px;border-radius:12px;background:var(--sunk)">
         <div class="row"><b class="small" style="flex:1">عکس‌های آگهی (${fa(photoUrls(l).length)})</b>
           <button type="button" class="btn sm primary" id="dlI">⬇️ دانلود همه عکس‌ها</button>${navigator.canShare ? '<button type="button" class="btn sm" id="shI">اشتراک</button>' : ''}</div>
@@ -1250,6 +1292,17 @@ function adTextCard(box, l, a) {
   $('#cpB').addEventListener('click', () => copyText(ads[cur].body));
   $('#dlI')?.addEventListener('click', () => savePhotos(l));
   $('#shI')?.addEventListener('click', () => sharePhotos(l));
+  const busy = async (b, fn) => { const t = b.textContent; b.disabled = true; b.textContent = 'در حال ساخت…'; try { await fn(); } catch (e) { toast(e.message, 5000); } finally { b.disabled = false; b.textContent = t; } };
+  $('#psS')?.addEventListener('click', e => busy(e.target, () => makePoster(l, 'story')));
+  $('#psP')?.addEventListener('click', e => busy(e.target, () => makePoster(l, 'post')));
+  $('#psC')?.addEventListener('click', () => printCatalog([l], l.title));
+  $('#aiW')?.addEventListener('click', e => busy(e.target, async () => {
+    const r = await aiAdTexts(l);
+    ads.push({ name: '✨ هوش مصنوعی', title: r.title, body: r.body }); $('#adv').insertAdjacentHTML('beforeend', `<button type="button" data-i="${ads.length - 1}">✨ هوش مصنوعی</button>`);
+    $('#adv button:last-child').addEventListener('click', () => show(ads.length - 1)); show(ads.length - 1);
+    $('#aiOut').innerHTML = `<label class="f"><span>کپشن اینستاگرام</span><textarea readonly rows="6" id="aiCap">${esc(r.caption)}</textarea></label><button type="button" class="btn sm" id="cpCap">${I.copy} کپی کپشن</button>`;
+    $('#cpCap').addEventListener('click', () => copyText(r.caption)); toast('متن تازه نوشته شد');
+  }));
   $$('[data-pc]', box).forEach(b => b.addEventListener('click', () => copyPhoto(photoUrls(l)[+b.dataset.pc])));
   $$('[data-pd]', box).forEach(b => b.addEventListener('click', () => savePhotos(l, +b.dataset.pd)));
   $('#cpGo').addEventListener('click', () => {   // هر دو کار در همان لمس انجام شود تا مرورگر جلویش را نگیرد
@@ -1469,7 +1522,8 @@ async function viewPanel(tab, reuse) {
   // فقط مشاوران قابل‌دیدن شمرده می‌شوند (مدیرهای پنهان در شمارش لو نروند)
   const nAgents = admin ? (await DB.profiles()).filter(p => p.active && p.role === 'agent').length : 0;
   const newLeads = leads.filter(x => x.status === 'new').length;
-  const tabs = [['listings', admin ? 'همه آگهی‌ها' : 'آگهی‌های من'], ...(DB.divarList ? [['divar', 'فایل‌های دیوار']] : []), ...(DB.caps.leads ? [['leads', `درخواست‌ها${newLeads ? ` (${fa(newLeads)})` : ''}`]] : []),
+  const nDue = typeof loadBuyers === 'function' ? dueBuyers(await loadBuyers().catch(() => [])).length : 0;
+  const tabs = [['listings', admin ? 'همه آگهی‌ها' : 'آگهی‌های من'], ['buyers', `مشتری‌ها${nDue ? ` (📞${fa(nDue)})` : ''}`], ...(DB.divarList ? [['divar', 'فایل‌های دیوار']] : []), ...(DB.caps.leads ? [['leads', `درخواست‌ها${newLeads ? ` (${fa(newLeads)})` : ''}`]] : []),
     ...(admin ? [['agents', 'مشاوران'], ['designs', 'طراحی‌ها']] : []), ...(DB.isOwner?.() ? [['admins', 'مدیران']] : []), ...(DB.owner && DB.isOwner?.() ? [['agencies', 'بنگاه‌ها'], ['crm', 'CRM']] : []), ...(admin && TENANT !== 'main' ? [['plans', 'تعرفه‌ها']] : []), ['me', 'حساب من']];
   const sub = subState();
   view().innerHTML = `
@@ -1493,6 +1547,7 @@ async function viewPanel(tab, reuse) {
   if (DB.needsMigration?.()) runMigration();
   if ($('#stor')) showStorage();
   if (tab === 'listings') panelListings(pt, mine, agents);
+  else if (tab === 'buyers') await panelBuyers(pt);
   else if (tab === 'divar' && DB.divarList) await panelDivar(pt);
   else if (tab === 'leads' && DB.caps.leads) panelLeads(pt, leads, all);
   else if (tab === 'agents' && admin) await panelAgents(pt, all, leads);
@@ -1700,6 +1755,7 @@ async function watchOnce() {
       const pv = listing ? { owner_name: '', owner_phone: '', exact_address: _divarLoc ? 'محل در دیوار: ' + _divarLoc : '', notes: 'ثبت خودکار از دیوار — قبل از انتشار با مالک تماس بگیرید' + (_age != null ? ` (عمر آگهی در دیوار: ${_age ? fa(_age) + ' روز' : 'امروز'})` : ''), source_url: url } : null;
       try { await DB.divarImport({ url, title: parsed.title || 'آگهی دیوار', note: '🤖 خودکار — ' + sr.name, parsed, auto: true }, listing, pv); }
       catch (e) { if (!/تکراری/.test(e.message)) { WATCH.msg = '⚠️ ذخیره: ' + e.message; fails[t] = (fails[t] || 0) + 1; known.delete(t); } continue; }
+      if (listing && typeof notifyMatches === 'function') notifyMatches(listing, 'فایل تازه دیوار');   // خبر به مشاورِ مشتری‌های جور
       delete fails[t]; WATCH.added++; fresh++;
       notify('آگهی تازه دیوار', parsed.title || url);
     }
@@ -2089,6 +2145,7 @@ async function viewEdit(arg) {
       await DB.savePrivate(saved.id, { owner_name: v('owner_name'), owner_phone: v('owner_phone'), exact_address: v('exact_address'), notes: v('notes'), source_url: v('source_url') });
       if (fromBoard?._divarId) await DB.divarUpdate(fromBoard._divarId, { status: 'listed', listing_id: saved.id }).catch(() => { });
       S.listings = null; S.panel = null; if (isNew) S.showAd = saved.id;
+      if (isNew && typeof notifyMatches === 'function') notifyMatches(saved, 'فایل تازه');
       toast(isNew ? 'آگهی ثبت شد ✓ متن آماده دیوار پایین صفحه است' : 'ذخیره شد', 3500); go('l/' + saved.id);
     } catch (err) { toast(err.message); b.disabled = false; }
   });

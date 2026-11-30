@@ -94,6 +94,11 @@ async function panelAgencies(pt) {
       <div class="stat"><small>جمع دریافتی</small><b>${income ? tomanTxt(income) : '۰'}</b></div>
     </div>
     <div class="card stack" id="ag-main" style="margin-bottom:12px"><b>🏠 بنگاه خود شما (${esc(CFG.name || 'بنگاه اصلی')})</b>${brandAreaHTML('main', reg.main || {})}</div>
+    <details class="card stack" id="ag-ai" style="margin-bottom:12px"><summary style="cursor:pointer"><b>🤖 هوش مصنوعی</b> <span class="small muted">${DB.aiConf?.()?.key ? '· روشن' : '· خاموش'} — فهمیدن خواسته مشتری، تبدیل صدا به متن، نوشتن متن آگهی و کپشن</span></summary>
+      <div class="stack" style="margin-top:8px">
+        <p class="small muted" style="margin:0">کلید سرویس گراک (Groq) را این‌جا بچسبانید. کلید فقط در اطلاعات محرمانه بنگاه خودتان و بنگاه‌های زیرمجموعه ذخیره می‌شود، نه در کد سایت. بدون کلید هم همه چیز کار می‌کند، فقط با قاعده‌های ساده‌تر و تشخیص صدای خود مرورگر.</p>
+        <input id="aik" type="password" dir="ltr" autocomplete="off" placeholder="${DB.aiConf?.()?.key ? 'کلید ثبت شده است؛ برای عوض کردن، کلید تازه را بچسبانید' : 'gsk_…'}">
+        <div class="row"><button class="btn sm primary" id="aisave">ذخیره و آزمایش برای همه بنگاه‌ها</button>${DB.aiConf?.()?.key ? '<button class="btn sm ghost" id="aioff" style="color:var(--bad)">خاموش کردن</button>' : ''}</div></div></details>
     <div id="ag-new-out"></div>
     <details class="card" style="margin-bottom:12px" ${list.length ? '' : 'open'}><summary style="cursor:pointer"><b>${I.plus.replace('<svg', '<svg style="width:16px;height:16px;vertical-align:-3px"')} بنگاه جدید</b></summary>
       <form class="stack" id="ag-new" style="margin-top:10px">
@@ -192,6 +197,20 @@ async function panelAgencies(pt) {
     bindBrandArea(card, slug, REG.tenants[slug], act);
   });
   bindBrandArea($('#ag-main'), 'main', reg.main || {}, act);
+  $('#aisave').addEventListener('click', async e => {
+    const key = $('#aik').value.trim(); if (!/^gsk_[A-Za-z0-9]{20,}$/.test(key)) return toast('کلید گراک با gsk_ شروع می‌شود؛ کامل بچسبانید');
+    const b = e.target; b.disabled = true; b.textContent = 'در حال آزمایش کلید…';
+    try {
+      const r = await fetch('https://api.groq.com/openai/v1/models', { headers: { Authorization: 'Bearer ' + key } }).catch(() => null);
+      if (!r) throw new Error('سرویس گراک از این اینترنت در دسترس نیست (شاید فیلترشکن لازم باشد)');
+      if (r.status === 401) throw new Error('کلید نامعتبر است');
+      if (!r.ok) throw new Error('گراک پاسخ نداد (' + r.status + ')');
+      b.textContent = 'در حال ذخیره برای همه بنگاه‌ها…';
+      const { n, bad } = await DB.owner.setAiAll({ provider: 'groq', key, model: 'openai/gpt-oss-120b' });
+      toast(`هوش مصنوعی برای ${fa(n)} بنگاه روشن شد${bad.length ? ' — ذخیره نشد: ' + bad.join('، ') : ''}`, 5000); S.panel = null; panelAgencies(pt);
+    } catch (err) { toast(err.message, 6000); b.disabled = false; b.textContent = 'ذخیره و آزمایش برای همه بنگاه‌ها'; }
+  });
+  $('#aioff')?.addEventListener('click', e => { if (confirm('هوش مصنوعی برای همه بنگاه‌ها خاموش شود؟')) act(e.target, () => DB.owner.setAiAll(null), 'خاموش شد'); });
   $('#ag-new').addEventListener('submit', async e => {
     e.preventDefault(); const f = e.target, b = $('button', f);
     b.disabled = true; b.textContent = 'در حال ساخت مخزن‌ها و فایل‌ها…';
