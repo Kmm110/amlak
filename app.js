@@ -44,6 +44,27 @@ function delBuyerIn(d, id, me, isA) {
   if (!(isA || x.agent_id === me)) throw new Error('شما اجازه این کار را ندارید');
   d.buyers = d.buyers.filter(b => b.id !== id);
 }
+/* کد آگهی مخصوص هر مشاور: مدیر برای هر نفر یک کد ۱ تا ۳ حرفی انگلیسی می‌گذارد (مثلا MM). هر آگهی وقتی اولین بار
+   منتشر می‌شود (پیش‌نویس نیست) کد مشاورِ همان لحظه را با شماره بعدی می‌گیرد: MM1، MM2، ... شمارنده برای هر کد جداست. */
+function setCodeIn(d, people, id, code) {
+  code = toEnDigits(String(code || '')).trim().toUpperCase();
+  if (code && !/^[A-Z]{1,3}$/.test(code)) throw new Error('کد باید ۱ تا ۳ حرف انگلیسی باشد (مثلا MM)');
+  const other = code && people.find(p => p.id !== id && p.code === code);
+  if (other) throw new Error(`این کد قبلا برای «${other.full_name}» گذاشته شده است`);
+  const p = people.find(x => x.id === id); if (!p) throw new Error('این نفر پیدا نشد');
+  if (code) p.code = code; else delete p.code;
+  return p;
+}
+function giveRef(d, l) {
+  if (!l || l.ref || l.status === 'hidden') return l;
+  const a = (d.staff || d.profiles || []).find(p => p.id === l.agent_id);
+  if (!a?.code) return l;
+  d.refSeq = d.refSeq || {}; d.refSeq[a.code] = (d.refSeq[a.code] || 0) + 1;
+  l.ref = a.code + d.refSeq[a.code];
+  return l;
+}
+const refOf = l => l?.ref || '';
+const refHit = (l, q) => !!l.ref && l.ref.toUpperCase() === toEnDigits(String(q || '')).trim().toUpperCase();
 // فایل‌های دیواری که به یک مشاور سپرده شده: پیش‌نویس/آگهیِ وصل‌شده به ردیف دیوار به نام اوست
 const mineDivar = (d, me) => (d.divar || []).filter(x => x.listing_id && (d.listings || []).find(l => l.id === x.listing_id)?.agent_id === me);
 /* تکراری بودن با «متن» آگهی (مشاور لینک نمی‌دهد): لینک دیوارِ داخل متن، یا عنوان/شروع توضیحات که با فایل‌های مدیر یکی باشد */
@@ -86,7 +107,7 @@ function bulkApply(d, ids, op, by) {
     if (!l) { if (op.publish || op.agent_id || op.contact_phone != null) res.skipped++; continue; }
     if (op.agent_id) l.agent_id = op.agent_id;
     if (op.contact_phone != null) { if (op.contact_phone) l.contact_phone = op.contact_phone; else delete l.contact_phone; }
-    if (op.publish && l.status === 'hidden') { l.status = 'active'; x.status = 'listed'; Object.assign(x, { by_status: by, at_status: t }); res.published++; }
+    if (op.publish && l.status === 'hidden') { l.status = 'active'; x.status = 'listed'; Object.assign(x, { by_status: by, at_status: t }); res.published++; giveRef(d, l); }
     l.updated_at = t;
   }
   return res;
@@ -461,7 +482,7 @@ function GitHubDB() {
           await ghM(path, { method: 'PUT', body: JSON.stringify({ message: 'لوگوی بنگاه', content: b.logoB64, ...(cur?.sha ? { sha: cur.sha } : {}) }) });
           logo = `https://raw.githubusercontent.com/${pub}/main/brand/logo.png?v=${Date.now()}`;
         }
-        const brand = { ...(logo ? { logo } : {}), ...(b.bg ? { bg: b.bg } : {}), ...(b.accent ? { accent: b.accent } : {}) };
+        const brand = { ...(logo ? { logo } : {}), ...(b.bg ? { bg: b.bg } : {}), ...(b.accent ? { accent: b.accent } : {}), ...(+b.card ? { card: +b.card } : {}), ...(b.bright ? { bright: true } : {}), ...(+b.logoSize ? { logoSize: +b.logoSize } : {}) };
         await regMutate(r => { const t = slug === 'main' ? (r.main = r.main || {}) : r.tenants[slug]; if (b.clear) delete t.brand; else t.brand = brand; });
       },
       async setActive(slug, on) { guardOwner(); await regMutate(r => { r.tenants[slug].active = !!on; }); },
@@ -609,11 +630,12 @@ function GitHubDB() {
       if (dev?.uid !== ownerId() || id === ownerId()) deny();
       await mutate(d => { if (!d.staff.some(s => s.id === id)) throw new Error('این نفر پیدا نشد'); const o = ownerId(); d.staff = d.staff.filter(s => s.id !== id); d.listings.forEach(l => { if (l.agent_id === id) l.agent_id = o; }); }, 'حذف مشاور');
     },
+    async setCode(id, code) { if (!admin()) deny(); await mutate(d => { setCodeIn(d, d.staff, id, code); }, 'کد آگهی', false); },
     async addStaff(p) {
       if (!admin()) deny();
       if (P.staff.some(s => normName(s.full_name) === normName(p.full_name))) throw new Error('این نام قبلا ثبت شده است؛ نام را کمی متفاوت بنویسید (مثلا با نام خانوادگی)');
       const h = await hashPw(p.pw), u = { id: uid8(), full_name: p.full_name, phone: p.phone, bio: '', role: TENANT === 'main' && dev.uid === ownerId() && p.role === 'admin' ? 'admin' : 'agent', active: true, ...h, created_at: new Date().toISOString() };
-      await mutate(d => { d.staff.push(u); }, 'افزودن مشاور ' + p.full_name); return u.id;
+      await mutate(d => { d.staff.push(u); if (p.code) setCodeIn(d, d.staff, u.id, p.code); }, 'افزودن مشاور ' + p.full_name); return u.id;
     },
     async listings() {
       if (!P || !dev?.uid) return clone((await loadPublic()).listings);
@@ -627,9 +649,9 @@ function GitHubDB() {
         if (l.id) {
           const i = d.listings.findIndex(x => x.id === l.id), old = d.listings[i];
           if (!old || !(isA || old.agent_id === dev.uid)) deny();
-          return d.listings[i] = { ...old, ...l, updated_at: t, ...(isA ? {} : { agent_id: old.agent_id, featured: old.featured, verified: old.verified }) };
+          return giveRef(d, d.listings[i] = { ...old, ...l, updated_at: t, ...(isA ? {} : { agent_id: old.agent_id, featured: old.featured, verified: old.verified }) });
         }
-        const n = { ...l, id: ++d.seq, views: 0, created_at: t, updated_at: t, ...(isA ? { agent_id: l.agent_id || dev.uid } : { agent_id: dev.uid, featured: false, verified: false }) };
+        const n = giveRef(d, { ...l, id: ++d.seq, views: 0, created_at: t, updated_at: t, ...(isA ? { agent_id: l.agent_id || dev.uid } : { agent_id: dev.uid, featured: false, verified: false }) });
         d.listings.push(n); return n;
       }, l.id ? 'ویرایش آگهی ' + l.id : 'آگهی جدید'));
     },
@@ -863,10 +885,10 @@ function DemoDB() {
       if (l.id) {
         const i = D.listings.findIndex(x => x.id === l.id); if (i < 0 || !owns(l.id)) deny();
         const old = D.listings[i];
-        D.listings[i] = { ...old, ...l, updated_at: t, views: old.views, ...(isAdmin() ? {} : { agent_id: old.agent_id, featured: old.featured, verified: old.verified }) };
+        D.listings[i] = giveRef(D, { ...old, ...l, updated_at: t, views: old.views, ...(isAdmin() ? {} : { agent_id: old.agent_id, featured: old.featured, verified: old.verified }) });
         save(); return clone(D.listings[i]);
       }
-      const n = { ...l, id: ++D.seq, views: 0, created_at: t, updated_at: t, ...(isAdmin() ? { agent_id: l.agent_id || uid } : { agent_id: uid, featured: false, verified: false }) };
+      const n = giveRef(D, { ...l, id: ++D.seq, views: 0, created_at: t, updated_at: t, ...(isAdmin() ? { agent_id: l.agent_id || uid } : { agent_id: uid, featured: false, verified: false }) });
       D.listings.push(n); save(); return clone(n);
     },
     async deleteListing(id) { if (!owns(id)) deny(); D.listings = D.listings.filter(l => l.id !== id); D.priv = D.priv.filter(p => p.listing_id !== id); D.leads = D.leads.filter(x => x.listing_id !== id); save(); },
@@ -904,6 +926,7 @@ function DemoDB() {
       const n = { ...x, id: 'dv' + (++D.seq), by: uid, at: new Date().toISOString(), status: 'new' }; D.divar.unshift(n); save(); return clone(n);
     },
     async divarBulk(ids, op) { if (!isAdmin()) deny(); const r = bulkApply(D, ids, op, uid); save(); return r; },
+    async setCode(id, code) { if (!isAdmin()) deny(); setCodeIn(D, D.profiles, id, code); save(); },
     async buyers() { if (!isStaff()) deny(); return clone((D.buyers || []).filter(b => isAdmin() || b.agent_id === uid)); },
     async saveBuyer(b) { if (!isStaff()) deny(); const r = saveBuyerIn(D, b, uid, isAdmin()); save(); return clone(r); },
     async deleteBuyer(id) { delBuyerIn(D, id, uid, isAdmin()); save(); },
@@ -957,20 +980,24 @@ const hex2rgb = h => { const m = String(h || '').replace('#', '').match(/^([0-9a
 const rgb2hex = a => '#' + a.map(x => Math.max(0, Math.min(255, Math.round(x))).toString(16).padStart(2, '0')).join('');
 const mixc = (a, b, t) => { const x = hex2rgb(a), y = hex2rgb(b); return x && y ? rgb2hex(x.map((v, i) => v + (y[i] - v) * t)) : a; };
 const lumc = h => { const c = hex2rgb(h); return c ? (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) / 255 : 1; };
-function themeFrom(bg, accent) {
+/* o.card: روشنی کادرها روی پس‌زمینه تیره (۰.۰۶ پیش‌فرض تا ۰.۳۰)، o.bright: نوشته‌های روشن‌تر */
+function themeFrom(bg, accent, o = {}) {
   if (!hex2rgb(bg) || !hex2rgb(accent)) return null;
-  const dark = lumc(bg) < .45, ink = dark ? mixc('#f7f1e1', accent, .08) : mixc('#1d2421', accent, .1);
+  const dark = lumc(bg) < .45, card = Math.min(.3, Math.max(.04, +o.card || .06));
+  const ink = dark ? (o.bright ? '#fffdf6' : mixc('#f7f1e1', accent, .08)) : mixc('#1d2421', accent, .1);
   return { dark, vars: {
-    bg, surface: dark ? mixc(bg, '#ffffff', .06) : mixc(bg, '#ffffff', .7), sunk: dark ? mixc(bg, '#ffffff', .11) : mixc(bg, '#000000', .04),
-    ink, muted: mixc(ink, bg, .42), line: dark ? mixc(bg, accent, .28) : mixc(bg, '#000000', .1),
+    bg, surface: dark ? mixc(bg, '#ffffff', card) : mixc(bg, '#ffffff', .7), sunk: dark ? mixc(bg, '#ffffff', card + .05) : mixc(bg, '#000000', .04),
+    ink, muted: mixc(ink, bg, dark && o.bright ? .26 : .42), line: dark ? mixc(bg, accent, card > .1 ? .4 : .28) : mixc(bg, '#000000', .1),
     accent, 'accent-2': mixc(accent, dark ? '#ffffff' : '#000000', .15), 'accent-ink': lumc(accent) > .55 ? mixc('#000000', accent, .1) : '#ffffff',
     soft: mixc(bg, accent, dark ? .16 : .12), gold: accent } };
 }
 function applyBrand(b) {
-  if (!b) return; const root = document.documentElement, th = themeFrom(b.bg, b.accent);
+  if (!b) return; const root = document.documentElement, th = themeFrom(b.bg, b.accent, b);
   if (th) { for (const [k, v] of Object.entries(th.vars)) root.style.setProperty('--' + k, v); root.style.colorScheme = th.dark ? 'dark' : 'light'; document.querySelector('meta[name=theme-color]')?.setAttribute('content', b.bg); }
   if (b.logo) {
-    const mk = $('.brand .mark'); if (mk) { mk.style.background = 'transparent'; mk.style.borderRadius = '50%'; mk.style.overflow = 'hidden'; mk.innerHTML = `<img src="${esc(b.logo)}" alt="" style="width:100%;height:100%;object-fit:cover">`; }
+    const mk = $('.brand .mark'), sz = Math.min(96, Math.max(36, +b.logoSize || 40));
+    if (mk) { Object.assign(mk.style, { background: 'transparent', borderRadius: '50%', overflow: 'hidden', width: sz + 'px', height: sz + 'px' }); mk.innerHTML = `<img src="${esc(b.logo)}" alt="" style="width:100%;height:100%;object-fit:cover">`; }
+    if (sz > 48) { const bb = $('.brand b'); if (bb) bb.style.fontSize = Math.round(17 + (sz - 40) / 6) + 'px'; }
     for (const sel of ['link[rel=icon]', 'link[rel=apple-touch-icon]']) { const l = document.querySelector(sel); if (l) { l.href = b.logo; l.removeAttribute('type'); } }
     // لوگوی کم‌رنگ پشت صفحه (ثابت، زیر همه محتوا، بدون گرفتن کلیک)
     if (b.watermark !== false && !document.getElementById('brandWm')) {
@@ -1047,7 +1074,7 @@ function card(l) {
     <div class="ph"><img loading="lazy" src="${esc(cover(l))}" alt="">
       <div class="badges">${l.deal === 'misc' ? `<span class="tag">${esc(dealLabel(l))}</span>` : ''}${l.featured ? '<span class="tag gold">ویژه</span>' : ''}${l.verified ? '<span class="tag">✓ تأیید شده</span>' : ''}${l.status !== 'active' ? `<span class="tag">${STATUS[l.status][0]}</span>` : ''}</div>
       <button class="fav${f ? ' on' : ''}" data-fav="${l.id}" aria-label="نشان کردن">${f ? I.heart : I.heartO}</button></div>
-    <div class="bd">${priceLine(l)}<div class="t">${esc(l.title)}</div>
+    <div class="bd">${priceLine(l)}<div class="t">${esc(l.title)}</div>${l.ref ? '<div class="small muted" dir="ltr" style="text-align:right">' + esc(l.ref) + '</div>' : ''}
       <div class="meta">${metaLine(l)}</div>
       <div class="loc">${esc([l.district, l.city].filter(Boolean).join('، '))} · ${PTYPES[l.ptype] || ''}</div></div></a>`;
 }
@@ -1096,10 +1123,10 @@ async function viewList(deal) {
     <div class="cards" id="list"></div>`;
   const draw = () => {
     store.set(K('amlak-filters'), S.filters);
-    const q = F.q.trim(), qn = toNum(q);
+    const q = F.q.trim(), qn = /^[0-9۰-۹]+$/.test(q) ? toNum(q) : null;   // فقط عدد خالی = کد عددی آگهی
     const pv = l => sale ? (l.price || 0) : (l.deposit || 0) + (l.rent || 0) * 33;   // تبدیل اجاره به رهن (هر ۱ میلیون اجاره ≈ ۳۳ میلیون رهن) برای مرتب‌سازی
     let r = all.filter(l => l.deal === deal && ['active', 'reserved'].includes(l.status)
-      && (!q || l.id === qn || [l.title, l.district, l.city, l.description].join(' ').includes(q))
+      && (!q || l.id === qn || refHit(l, q) || [l.title, l.district, l.city, l.description].join(' ').includes(q))
       && (!F.ptype || l.ptype === F.ptype) && (!F.kind || l.misc_kind === F.kind)
       && (!F.max || (sale ? (l.price || 0) : (l.deposit || 0)) <= +F.max)
       && (!F.maxRent || (+F.maxRent < 0 ? !l.rent : (l.rent || 0) <= +F.maxRent))
@@ -1172,7 +1199,7 @@ async function viewListing(id) {
   if (S.lastList !== 'fav') renderChrome(S.lastList = l.deal);
   const sp = [...(l.deal === 'misc' ? [['نوع واگذاری', MISC_KINDS[l.misc_kind] || 'متفرقه']] : []), ['نوع ملک', PTYPES[l.ptype]], ['متراژ بنا', l.area && fa(l.area) + ' متر'], ['متراژ زمین', l.land_area && fa(l.land_area) + ' متر'],
     ['اتاق خواب', l.rooms != null && l.rooms !== '' && fa(l.rooms)], ['طبقه', l.floor != null && l.floor !== '' && (fa(l.floor) + (l.floors ? ' از ' + fa(l.floors) : ''))],
-    ['سال ساخت', l.year_built && faStr(l.year_built)], ['کد آگهی', fa(l.id)], ['بازدید', DB.caps.views && fa(l.views)]].filter(x => x[1]);
+    ['سال ساخت', l.year_built && faStr(l.year_built)], ['کد آگهی', l.ref ? l.ref : fa(l.id)], ['بازدید', DB.caps.views && fa(l.views)]].filter(x => x[1]);
   const fav = favs().includes(l.id);
   view().innerHTML = `<button class="back" onclick="history.length>1?history.back():location.hash='${l.deal}'">${I.back} بازگشت</button>
   <div class="detail"><div class="stack">
@@ -1196,7 +1223,7 @@ async function viewListing(id) {
       <p class="muted small" style="margin:0">مشاور این ملک با شما تماس می‌گیرد.</p>
       <input name="name" required minlength="2" maxlength="80" placeholder="نام شما" autocomplete="name">
       <input name="phone" required inputmode="tel" placeholder="شماره موبایل" autocomplete="tel">
-      <textarea name="message" maxlength="1000" placeholder="پیام (اختیاری)">سلام، برای بازدید از این ملک (کد ${fa(l.id)}) وقت می‌خواهم.</textarea>
+      <textarea name="message" maxlength="1000" placeholder="پیام (اختیاری)">سلام، برای بازدید از این ملک (کد ${l.ref || fa(l.id)}) وقت می‌خواهم.</textarea>
       <button class="btn primary">ارسال درخواست</button></form>` : ''}
   </aside></div>`;
   bindGallery();
@@ -1629,11 +1656,11 @@ function panelListings(pt, rows, agents) {
       <select id="fd">${opts(Object.entries(DEAL_NAME), F.deal, 'همه')}</select>
       <input id="fq" type="search" placeholder="جستجو یا کد" value="${esc(F.q)}"></div><div class="tbl" id="rows"></div>`;
   const draw = () => {
-    const qn = toNum(F.q);
+    const qn = /^[0-9۰-۹]+$/.test(F.q.trim()) ? toNum(F.q) : null;
     const r = rows.filter(l => (!F.agent || l.agent_id === F.agent) && (!F.status || l.status === F.status) && (!F.deal || l.deal === F.deal)
-      && (!F.q || l.id === qn || (l.title + l.district).includes(F.q)));
+      && (!F.q || l.id === qn || refHit(l, F.q) || (l.title + l.district).includes(F.q)));
     $('#rows').innerHTML = r.length ? r.map(l => `<div class="tr"><a href="#l/${l.id}"><img src="${esc(cover(l))}" alt="" loading="lazy"></a>
-      <div class="mid"><b>${esc(l.title)}</b><div class="small muted">کد ${fa(l.id)} · ${l.deal === 'misc' ? esc(dealLabel(l)) + ' · ' : ''}${l.deal !== 'rent' ? money(l.price) : 'رهن ' + money(l.deposit, false)} · ثبت ${new Date(l.created_at).toLocaleDateString('fa-IR')} ${DB.caps.views ? ` · ${fa(l.views)} بازدید` : ''}
+      <div class="mid"><b>${esc(l.title)}</b><div class="small muted">کد ${l.ref ? '<b dir="ltr">' + esc(l.ref) + '</b>' : fa(l.id)} · ${l.deal === 'misc' ? esc(dealLabel(l)) + ' · ' : ''}${l.deal !== 'rent' ? money(l.price) : 'رهن ' + money(l.deposit, false)} · ثبت ${new Date(l.created_at).toLocaleDateString('fa-IR')} ${DB.caps.views ? ` · ${fa(l.views)} بازدید` : ''}
       ${admin ? ` · ${esc(agentOf(l.agent_id)?.full_name || 'مشاور غیرفعال')}` : ''}</div>
       <div class="row" style="margin-top:4px"><select data-st="${l.id}" style="width:auto;min-height:32px;padding:3px 8px;font-size:13px">${opts(Object.entries(STATUS).filter(([k]) => l.deal === 'rent' ? k !== 'sold' : k !== 'rented').map(([k, v]) => [k, v[0]]), l.status)}</select>
       ${l.featured ? '<span class="tag warn">ویژه</span>' : ''}${l.verified ? '<span class="tag ok">تأیید شده</span>' : ''}</div></div>
@@ -1669,7 +1696,9 @@ async function panelAgents(pt, all, leads) {
   const sel = 'style="width:auto;min-height:32px;padding:3px 8px;font-size:13px"';
   pt.innerHTML = `${gh ? `<details class="card" style="margin-bottom:12px" ${ps.length <= 1 ? 'open' : ''}><summary style="cursor:pointer"><b>${I.plus.replace('<svg', '<svg style="width:16px;height:16px;vertical-align:-3px"')} افزودن مشاور</b></summary>
       <form class="stack" id="af" style="margin-top:10px"><div class="grid2"><input name="full_name" required placeholder="نام و نام خانوادگی"><input name="phone" inputmode="tel" placeholder="موبایل"></div>
-      <input name="pw" required minlength="6" placeholder="یک رمز برای او (حداقل ۶ حرف)" dir="ltr" autocomplete="off">
+      <div class="grid2"><input name="pw" required minlength="6" placeholder="یک رمز برای او (حداقل ۶ حرف)" dir="ltr" autocomplete="off">
+        <input name="code" maxlength="3" placeholder="کد آگهی‌هایش، مثلا MM" dir="ltr" autocomplete="off" style="text-transform:uppercase"></div>
+      <p class="small muted" style="margin:0">با کد MM، آگهی‌هایی که این مشاور منتشر می‌کند به ترتیب MM1، MM2، MM3 … شماره می‌گیرند.</p>
       <button class="btn primary">افزودن و ساخت لینک دعوت</button></form></details><div id="inv"></div>`
     : '<p class="muted small" style="margin-top:0">مشاوران جدید ثبت‌نام می‌کنند و اینجا تأیید می‌شوند.</p>'}
     <p class="muted small">برای قطع دسترسی یک مشاور، تیک «فعال» را بردارید؛ آگهی‌هایش برای مدیریت باقی می‌ماند.</p>
@@ -1678,6 +1707,7 @@ async function panelAgents(pt, all, leads) {
     return `<div class="tr"><div class="avatar" style="width:44px;height:44px;font-size:17px">${esc((p.full_name || p.email || '؟')[0])}</div>
       <div class="mid"><b>${esc(p.full_name || '(بدون نام)')} ${p.role === 'pending' ? '<span class="tag warn">منتظر تأیید</span>' : ''}${!p.active ? '<span class="tag bad">غیرفعال</span>' : ''}</b>
       <div class="small muted">${esc([p.email, faStr(p.phone)].filter(Boolean).join(' · '))}</div>
+      ${isAdmin() ? `<label class="row small" style="gap:6px;margin-top:4px">کد آگهی <input data-code="${p.id}" value="${esc(p.code || '')}" maxlength="3" dir="ltr" placeholder="MM" style="width:70px;min-height:30px;padding:2px 8px;text-transform:uppercase">${p.code ? `<span class="muted">آخرین: <b dir="ltr">${esc(all.filter(l => l.agent_id === p.id && (l.ref || '').startsWith(p.code)).map(l => l.ref).sort((a, b) => +b.slice(p.code.length) - +a.slice(p.code.length))[0] || '—')}</b></span>` : ''}</label>` : ''}
       <div class="small muted">${fa(n.length)} آگهی · ${fa(n.filter(l => l.status === 'active').length)} فعال${DB.caps.views ? ` · ${fa(n.reduce((s, l) => s + (l.views || 0), 0))} بازدید` : ''}${DB.caps.leads ? ` · ${fa(lc)} درخواست` : ''}</div>
       ${self ? '<div class="small">(شما)</div>' : `<div class="row" style="margin-top:4px">
         ${!gh || DB.isOwner() ? `<select data-role="${p.id}" ${sel}>${opts(Object.entries(ROLES).filter(([k]) => (!gh || k !== 'pending') && (TENANT === 'main' || k !== 'admin' || p.role === 'admin')), p.role)}</select>` : ''}
@@ -1687,6 +1717,10 @@ async function panelAgents(pt, all, leads) {
         ${gh && DB.isOwner?.() && DB.removeStaff ? `<button class="btn sm danger" data-del="${p.id}" data-name="${esc(p.full_name || '')}">حذف</button>` : ''}</div>`}</div></div>`;
   }).join('')}</div>`;
   const upd = async (id, patch) => { try { await DB.updateProfile(id, patch); S.agents = null; S.panel = null; toast('ذخیره شد', 1200); viewPanel('agents'); } catch (e) { toast(e.message); } };
+  $$('[data-code]').forEach(i => i.addEventListener('change', async () => {
+    try { await DB.setCode(i.dataset.code, i.value); S.agents = null; S.panel = null; toast(i.value.trim() ? 'کد آگهی ذخیره شد' : 'کد آگهی برداشته شد', 1500); viewPanel('agents', true); }
+    catch (e) { toast(e.message, 5000); }
+  }));
   $$('[data-del]').forEach(b => b.addEventListener('click', async () => {
     if (!confirm(`«${b.dataset.name}» برای همیشه حذف شود؟\nآگهی‌هایش به نام شما می‌ماند.`)) return;
     b.disabled = true;
@@ -1714,7 +1748,7 @@ async function panelAgents(pt, all, leads) {
   $('#af').addEventListener('submit', async e => {
     e.preventDefault(); const f = e.target, b = $('button', f); b.disabled = true;
     try {
-      const id = await DB.addStaff({ full_name: f.full_name.value.trim(), phone: f.phone.value.trim(), pw: f.pw.value });
+      const id = await DB.addStaff({ full_name: f.full_name.value.trim(), phone: f.phone.value.trim(), pw: f.pw.value, code: f.code.value.trim() });
       const pw = f.pw.value; S.agents = null; S.panel = null;
       await viewPanel('agents'); await showInvite(id, pw); toast('مشاور اضافه شد');
     } catch (err) { toast(err.message); b.disabled = false; }

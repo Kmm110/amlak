@@ -26,6 +26,10 @@ function brandAreaHTML(slug, x) {
         <label class="row" style="gap:6px">پس‌زمینه <input type="color" data-bg value="${esc(b.bg || '#f6f4ef')}" style="width:48px;height:32px;padding:0"></label>
         <label class="row" style="gap:6px">رنگ اصلی <input type="color" data-acc value="${esc(b.accent || '#0f5c4d')}" style="width:48px;height:32px;padding:0"></label>
         <div data-swatch style="flex:1;min-width:140px;border-radius:10px;padding:8px 10px;font-weight:700"></div></div>
+      <div class="row" style="gap:12px;flex-wrap:wrap">
+        <label class="row" style="gap:6px">روشنی کادرها <input type="range" data-card min="4" max="30" step="1" value="${Math.round((+b.card || .06) * 100)}" style="width:120px"></label>
+        <label class="check"><input type="checkbox" data-bright${b.bright ? ' checked' : ''}> نوشته‌ها روشن‌تر</label>
+        <label class="row" style="gap:6px">اندازه لوگو <select data-lsize style="width:auto;min-height:32px;padding:3px 8px">${opts([[40, 'معمولی'], [52, 'بزرگ'], [64, 'خیلی بزرگ'], [76, 'بسیار بزرگ']], +b.logoSize || 40)}</select></label></div>
       <div class="row"><button class="btn sm primary" data-brandsave>ذخیره لوگو و رنگ</button>${b.logo || b.accent ? '<button class="btn sm ghost" data-brandclear style="color:var(--bad)">برگرداندن به ظاهر پیش‌فرض</button>' : ''}</div>
     </div></details>`;
 }
@@ -54,8 +58,9 @@ async function readLogo(file) {
 }
 function bindBrandArea(root, slug, x, act) {
   const box = $('[data-ba]', root); if (!box) return; let logo = null;
-  const sw = () => { const t = themeFrom($('[data-bg]', box).value, $('[data-acc]', box).value); const s = $('[data-swatch]', box); if (t) { s.style.background = t.vars.bg; s.style.color = t.vars.ink; s.style.border = '2px solid ' + t.vars.accent; s.innerHTML = `پیش‌نمایش <span style="background:${t.vars.accent};color:${t.vars['accent-ink']};padding:2px 8px;border-radius:8px">دکمه</span>`; } };
-  $('[data-bg]', box).addEventListener('input', sw); $('[data-acc]', box).addEventListener('input', sw); sw();
+  const extra = () => ({ card: +$('[data-card]', box).value / 100, bright: $('[data-bright]', box).checked, logoSize: +$('[data-lsize]', box).value });
+  const sw = () => { const t = themeFrom($('[data-bg]', box).value, $('[data-acc]', box).value, extra()); const s = $('[data-swatch]', box); if (t) { s.style.background = t.vars.bg; s.style.color = t.vars.ink; s.style.border = '2px solid ' + t.vars.accent; s.innerHTML = `پیش‌نمایش <span style="background:${t.vars.surface};padding:2px 8px;border-radius:8px">کادر</span> <span style="background:${t.vars.accent};color:${t.vars['accent-ink']};padding:2px 8px;border-radius:8px">دکمه</span>`; } };
+  for (const q of ['[data-bg]', '[data-acc]', '[data-card]', '[data-bright]']) $(q, box).addEventListener('input', sw); sw();
   $('[data-logo]', box).addEventListener('change', async e => {
     const f = e.target.files[0]; if (!f) return;
     try { logo = await readLogo(f); $('[data-prev]', box).innerHTML = `<img src="${logo.url}" style="width:100%;height:100%;object-fit:cover">`; $('[data-bg]', box).value = logo.bg; $('[data-acc]', box).value = logo.accent; sw(); toast('لوگو خوانده شد و رنگ‌ها از آن برداشته شد؛ اگر خواستید رنگ‌ها را عوض کنید'); }
@@ -63,7 +68,7 @@ function bindBrandArea(root, slug, x, act) {
   });
   $('[data-pick]', box).addEventListener('click', () => { if (!logo) return toast('اول عکس لوگو را انتخاب کنید'); $('[data-bg]', box).value = logo.bg; $('[data-acc]', box).value = logo.accent; sw(); });
   $('[data-areasave]', box).addEventListener('click', e => act(e.target, async () => { const n = await DB.owner.setArea(slug, { city: $('[data-city]', box).value, district: $('[data-dist]', box).value }, $('[data-drafts]', box).checked); if (n) toast(`${fa(n)} پیش‌نویس به‌روز شد`, 3000); }, 'شهر و محله ذخیره شد'));
-  $('[data-brandsave]', box).addEventListener('click', e => act(e.target, () => DB.owner.setBrand(slug, { logoB64: logo?.b64, keepLogo: x.brand?.logo || '', bg: $('[data-bg]', box).value, accent: $('[data-acc]', box).value }), 'لوگو و رنگ ذخیره شد'));
+  $('[data-brandsave]', box).addEventListener('click', e => act(e.target, () => DB.owner.setBrand(slug, { logoB64: logo?.b64, keepLogo: x.brand?.logo || '', bg: $('[data-bg]', box).value, accent: $('[data-acc]', box).value, ...extra() }), 'لوگو و رنگ ذخیره شد'));
   $('[data-brandclear]', box)?.addEventListener('click', e => { if (confirm('لوگو و رنگ اختصاصی برداشته شود؟')) act(e.target, () => DB.owner.setBrand(slug, { clear: true }), 'به ظاهر پیش‌فرض برگشت'); });
 }
 const siteOf = slug => location.origin + location.pathname + '?a=' + slug;

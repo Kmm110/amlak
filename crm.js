@@ -314,7 +314,7 @@ function printCatalog(list, title) {
 // پوستر (۱۰۸۰×۱۰۸۰) یا استوری (۱۰۸۰×۱۹۲۰) با عکس، قیمت، مشخصات، لوگو و شماره
 async function makePoster(l, kind = 'story') {
   const W = 1080, H = kind === 'story' ? 1920 : 1080, c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d');
-  const b = brandNow(), th = themeFrom(b.bg || '#0f5c4d', b.accent || '#d9ab55') || themeFrom('#0f5c4d', '#d9ab55'), V = th.vars;
+  const b = brandNow(), th = themeFrom(b.bg || '#0f5c4d', b.accent || '#d9ab55', b) || themeFrom('#0f5c4d', '#d9ab55'), V = th.vars;
   await document.fonts?.ready;
   const load = src => new Promise((res, rej) => { const i = new Image(); i.crossOrigin = 'anonymous'; i.onload = () => res(i); i.onerror = rej; i.src = src; });
   x.fillStyle = V.bg; x.fillRect(0, 0, W, H);
