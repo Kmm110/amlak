@@ -337,7 +337,7 @@
       : [`🔸 ${l.deal === 'misc' ? 'قیمت / ارزش' : 'قیمت کل'}: ${money(l.price) || 'توافقی'}`, ...(l.price && l.area && l.deal === 'sale' ? [`🔸 متری: ${money(Math.round(l.price / l.area / 1e5) * 1e5)}`] : [])];
     const agent = o.agent?.full_name ? `مشاور: ${o.agent.full_name}` : '';
     const brand = o.brand ? `${o.brand} 🏙️` : '';
-    const code = l.id ? `کد آگهی: ${fa(l.id)}` : '';
+    const code = l.ref ? `کد آگهی: ${l.ref}` : l.id ? `کد آگهی: ${fa(l.id)}` : '';
     const clip = (t, n) => t.length <= n ? t : t.slice(0, n - 1).trim() + '…';
     const t1 = clip(`🏡 ${pt} ${area}${where}${star.length ? ' | ' + star.join(' | ') : ''}`.replace(/\s+/g, ' '), 50);
     const desc = W.cleanDesc(l.description || '');
@@ -354,7 +354,7 @@
       `${verb} ${pt} ${area}${l.floor != null && l.floor !== '' ? ' - طبقه ' + (l.floor === 0 ? 'همکف' : fa(l.floor)) : ''}`.replace(/\s+/g, ' '), '',
       '📍 جزئیات:', ...specs.map(x => x.replace('🔹', '-')), ...feats.slice(0, 8).map(f => '- ' + f), '',
       '💰 قیمت:', ...priceLines.map(x => x.replace('🔸', '-')), '',
-      'برای هماهنگی بازدید همین حالا تماس بگیرید.', agent, brand
+      'برای هماهنگی بازدید همین حالا تماس بگیرید.', agent, brand, code
     ].filter(x => typeof x === 'string').join('\n').replace(/\n{3,}/g, '\n\n').trim();
     return [{ name: 'جذاب و کامل', title: t1, body: b1 }, { name: 'کوتاه و فهرستی', title: t2, body: b2 }];
   };

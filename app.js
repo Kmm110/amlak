@@ -1320,6 +1320,7 @@ async function copyPhoto(u) {
 function adTextCard(box, l, a) {
   if (!box || !window.Divar) return;
   const ads = Divar.adText(l, { ptypes: PTYPES, kinds: MISC_KINDS, agent: a, brand: CFG.name });
+  const tpl = typeof agencyAdText === 'function' ? agencyAdText(l, a) : null; if (tpl) ads.unshift(tpl);   // قالب اختصاصی بنگاه، پیش‌فرض
   const warn = Divar.priceWarning(l), open = S.showAd === l.id; S.showAd = null;
   box.innerHTML = `<details class="card" id="adbox"${open ? ' open' : ''}><summary style="cursor:pointer"><b>📝 متن آماده برای دیوار</b> <span class="small muted">· کپی کنید و در دیوار بگذارید</span></summary>
     <div class="stack" style="margin-top:10px">
