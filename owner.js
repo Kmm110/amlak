@@ -82,7 +82,6 @@ async function panelAgencies(pt) {
   catch (e) { pt.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
   const reg = await O.registry(); REG = reg;
   const tiers = Object.fromEntries(TIER_KEYS.map(k => [k, tierFull(k)]));
-  const income = Object.values(reg.tenants || {}).reduce((s, x) => s + (x.history || []).reduce((a, h) => a + (+h.price || 0), 0), 0);
   const planOpts = (withTrial) => opts([...(withTrial ? [['trial', PLANS.trial.name]] : []), ...SELL.map(p => [p, PLANS[p].name]), ...(withTrial ? [['', 'فعلا فعال نشود (بعدا تمدید می‌کنم)']] : [])], withTrial ? 'trial' : 'm1');
   // «اسم | لینک» در هر خط → [{name,url}]
   const parseSearches = txt => String(txt || '').split('\n').map(l => l.trim()).filter(Boolean).map(l => { const m = l.match(/(https:\/\/divar\.ir\/\S+)/); return m ? { name: l.replace(m[1], '').replace(/[|،,:-]+\s*$/, '').trim() || 'محدوده', url: m[1] } : null; }).filter(Boolean);
@@ -96,7 +95,6 @@ async function panelAgencies(pt) {
       <div class="stat"><small>کل بنگاه‌ها</small><b>${fa(list.length)}</b></div>
       <div class="stat"><small>اشتراک فعال</small><b style="color:var(--ok)">${fa(nActive)}</b></div>
       <div class="stat"><small>نیاز به تمدید</small><b style="color:${list.length - nActive ? 'var(--bad)' : ''}">${fa(list.length - nActive)}</b></div>
-      <div class="stat"><small>جمع دریافتی</small><b>${income ? tomanTxt(income) : '۰'}</b></div>
     </div>
     <div class="card stack" id="ag-main" style="margin-bottom:12px"><b>🏠 بنگاه خود شما (${esc(CFG.name || 'بنگاه اصلی')})</b>${brandAreaHTML('main', reg.main || {})}</div>
     <details class="card stack" id="ag-ai" style="margin-bottom:12px"><summary style="cursor:pointer"><b>🤖 هوش مصنوعی</b> <span class="small muted">${DB.aiConf?.()?.key ? '· روشن' : '· خاموش'} — فهمیدن خواسته مشتری، تبدیل صدا به متن، نوشتن متن آگهی و کپشن</span></summary>
@@ -115,7 +113,7 @@ async function panelAgencies(pt) {
           <label class="f"><span>سطح اشتراک</span><select name="tier">${opts(TIER_KEYS.map(k => [k, tiers[k].name]), 'silver')}</select></label></div>
         <b class="small">مدیر بنگاه</b>
         <div class="grid3"><input name="bname" required placeholder="نام و نام خانوادگی"><input name="bphone" inputmode="tel" placeholder="موبایل"><input name="bpw" required minlength="6" dir="ltr" placeholder="رمز برای او" autocomplete="off"></div>
-        <label class="f"><span>بسته اشتراک (قیمت هر بسته در جدول «سطح‌ها و تعرفه‌ها» پایین صفحه)</span><select name="plan">${planOpts(true)}</select></label>
+        <label class="f"><span>مدت اشتراک</span><select name="plan">${planOpts(true)}</select></label>
         <label class="f"><span>محدوده دیوار این بنگاه — هر خط: نام محدوده و لینک جستجو در دیوار (دیده‌بان بنگاه فقط از همین‌ها آگهی می‌آورد)</span>
           <textarea name="searches" rows="2" dir="auto" placeholder="آپارتمان فروشی سعادت‌آباد https://divar.ir/s/tehran/buy-apartment/saadat-abad"></textarea></label>
         <button class="btn primary">ساخت بنگاه</button>
@@ -129,15 +127,16 @@ async function panelAgencies(pt) {
         <div class="small">${x.expires ? `پایان اشتراک: <b>${new Date(x.expires).toLocaleDateString('fa-IR')}</b> · ${d > 0 ? `${fa(d)} روز مانده` : `${fa(-d)} روز گذشته`}` : 'هنوز فعال نشده'}</div>
         <div class="small" data-boss></div>
         <div class="small muted" data-stats>در حال خواندن آمار…</div>
-        <details class="small" data-staffbox><summary style="cursor:pointer"><b>👥 مدیر و مشاوران این بنگاه</b> <span class="muted" data-staffn></span></summary><div class="tbl" data-staff style="margin-top:6px"></div></details>
+        <details class="small" data-staffbox><summary style="cursor:pointer"><b>👥 مدیرها و مشاوران این بنگاه</b> <span class="muted" data-staffn></span></summary><div class="tbl" data-staff style="margin-top:6px"></div></details>
         <div class="row">
-          <select data-plan ${sel}>${planOpts(false)}</select><button class="btn sm primary" data-renew>✅ پول را گرفتم — تمدید</button>
+          <select data-plan ${sel}>${planOpts(false)}</select><button class="btn sm primary" data-renew>✅ تمدید اشتراک</button>
           ${x.active === false ? '<button class="btn sm" data-on>فعال کردن دوباره</button>' : '<button class="btn sm danger" data-off>قطع اشتراک</button>'}
           <select data-tier ${sel}>${opts(TIER_KEYS.map(k => [k, tiers[k].name]), x.tier)}</select></div>
         <div class="row">
           <a class="btn sm" href="${esc(siteOf(slug))}" target="_blank" rel="noopener">سایت بنگاه</a>
           <button class="btn sm" data-copysite>کپی لینک سایت برای مشتری‌ها</button>
-          ${O.hasToken(slug) ? '<button class="btn sm" data-invite>لینک دعوت مدیر بنگاه</button>' : ''}</div>
+          ${O.hasToken(slug) ? '<button class="btn sm" data-invite>لینک دعوت مدیر اصلی بنگاه</button>' : ''}
+          <a class="btn sm" href="#panel/admins">👔 افزودن یا حذف مدیر</a></div>
         ${O.hasToken(slug) ? '' : agencyTokenBox(slug, x)}
         ${brandAreaHTML(slug, x)}
         <details class="small"><summary style="cursor:pointer"><b>📍 محدوده دیوار</b> <span class="muted">(${fa((x.searches || []).length)} جستجو)</span></summary>
@@ -145,16 +144,15 @@ async function panelAgencies(pt) {
           <textarea data-srch rows="3" dir="auto" placeholder="هر خط: نام محدوده و لینک جستجو در دیوار">${esc((x.searches || []).map(s => s.name + ' ' + s.url).join('\n'))}</textarea>
           <button class="btn sm" data-srchsave style="align-self:flex-start">ذخیره محدوده</button></div></details>
         <div data-out></div>
-        ${(x.history || []).length ? `<details class="small"><summary style="cursor:pointer" class="muted">سابقه اشتراک (${fa(x.history.length)}) · جمع ${tomanTxt(x.history.reduce((a, h) => a + (+h.price || 0), 0))}</summary>${x.history.map(h => `<div class="muted">${new Date(h.at).toLocaleDateString('fa-IR')} — ${PLANS[h.plan]?.name || fa(h.days) + ' روز'}${h.tier ? ' · ' + esc((tiers[h.tier] || tiers.silver).name) : ''}${h.plan === 'trial' ? ' · رایگان' : h.price ? ' · ' + tomanTxt(h.price) : ''}</div>`).join('')}</details>` : ''}
+        ${(x.history || []).length ? `<details class="small"><summary style="cursor:pointer" class="muted">سابقه اشتراک (${fa(x.history.length)})</summary>${x.history.map(h => `<div class="muted">${new Date(h.at).toLocaleDateString('fa-IR')} — ${PLANS[h.plan]?.name || fa(h.days) + ' روز'}${h.tier ? ' · ' + esc((tiers[h.tier] || tiers.silver).name) : ''}</div>`).join('')}</details>` : ''}
       </div>`; }).join('') || '<div class="empty">هنوز بنگاهی نساخته‌اید.</div>'}</div>
-    <details class="card" style="margin-top:12px"><summary style="cursor:pointer"><b>⚙️ سطح‌ها و تعرفه‌ها</b> <span class="small muted">· مدیر هر بنگاه همین قیمت‌ها را در تب «تعرفه‌ها» می‌بیند</span></summary>
+    <details class="card" style="margin-top:12px"><summary style="cursor:pointer"><b>⚙️ سطح‌ها</b> <span class="small muted">· سهمیه آگهی دیوار و سرعت دیده‌بان هر سطح</span></summary>
       <form class="stack" id="ag-tiers" style="margin-top:10px">
         ${TIER_KEYS.map(k => `<div class="stack" style="padding:10px;border-radius:12px;background:var(--sunk)"><div class="grid3"><label class="f"><span>نام</span><input name="${k}-name" value="${esc(tiers[k].name)}"></label>
           <label class="f"><span>آگهی دیوار در روز (۰ = نامحدود)</span><input name="${k}-daily" inputmode="numeric" value="${fa(tiers[k].daily || 0)}"></label>
           <label class="f"><span>سقف ۷ روز (۰ = نامحدود)</span><input name="${k}-weekly" inputmode="numeric" value="${fa(tiers[k].weekly || 0)}"></label>
-          <label class="f"><span>سرعت دیده‌بان (ثانیه)</span><select name="${k}-every">${opts([5, 10, 20, 30, 60].map(x => [x, fa(x) + ' ثانیه']), tiers[k].every)}</select></label></div>
-          <div class="grid2">${SELL.map(p => `<label class="f"><span>${PLANS[p].name} (میلیون تومان)</span><input name="${k}-${p}" inputmode="decimal" value="${fa((tiers[k].prices[p] || 0) / 1e6)}"></label>`).join('')}</div></div>`).join('')}
-        <button class="btn">ذخیره سطح‌ها و قیمت‌ها</button></form></details>
+          <label class="f"><span>سرعت دیده‌بان (ثانیه)</span><select name="${k}-every">${opts([5, 10, 20, 30, 60].map(x => [x, fa(x) + ' ثانیه']), tiers[k].every)}</select></label></div></div>`).join('')}
+        <button class="btn">ذخیره سطح‌ها</button></form></details>
     <details class="card" style="margin-top:12px"><summary style="cursor:pointer"><b>☎️ پشتیبانی</b> <span class="small muted">· به بنگاه‌هایی که اشتراکشان تمام شده نمایش داده می‌شود</span></summary>
       <form class="grid3" id="ag-sup" style="margin-top:10px"><input name="name" placeholder="نام (مثلا پشتیبانی سامانه)" value="${esc(reg.support?.name || '')}"><input name="phone" inputmode="tel" placeholder="شماره تماس" value="${esc(reg.support?.phone || '')}"><button class="btn">ذخیره</button></form></details>`;
 
@@ -165,10 +163,12 @@ async function panelAgencies(pt) {
     const box = $(`[data-slug="${slug}"] [data-stats]`, pt);
     O.stats(slug).then(s => {
       const card = box.closest('[data-slug]'), tt = tiers[REG.tenants[slug].tier] || tiers.silver, dl = tt.daily, wl = tt.weekly;
-      $('[data-boss]', card).innerHTML = s.boss ? `مدیر بنگاه: <b>${esc(s.boss.full_name)}</b>${s.boss.phone ? ` · <a href="tel:${esc(s.boss.phone)}" dir="ltr">${esc(faStr(s.boss.phone))}</a>` : ''}` : '';
-      const ag = s.staff.filter(p => !p.boss);
-      $('[data-staffn]', card).textContent = `(${fa(ag.length)} مشاور)`;
-      $('[data-staff]', card).innerHTML = s.staff.sort((a, b) => b.boss - a.boss).map(p => `<div class="tr" style="padding:6px 0"><div class="mid"><b>${esc(p.full_name)}</b> <span class="tag${p.boss ? ' sale' : ''}">${p.boss ? 'مدیر بنگاه' : 'مشاور'}</span>${p.active ? '' : ' <span class="tag bad">غیرفعال</span>'}
+      const adms = s.staff.filter(p => p.role === 'admin').sort((a, b) => b.boss - a.boss);
+      $('[data-boss]', card).innerHTML = adms.length ? `${adms.length > 1 ? 'مدیرهای' : 'مدیر'} بنگاه: ${adms.map(a => `<b>${esc(a.full_name)}</b>${a.boss && adms.length > 1 ? ' (اصلی)' : ''}${a.phone ? ` · <a href="tel:${esc(a.phone)}" dir="ltr">${esc(faStr(a.phone))}</a>` : ''}${a.active ? '' : ' <span class="tag bad">غیرفعال</span>'}`).join('، ')}` : '';
+      const ag = s.staff.filter(p => p.role !== 'admin');
+      $('[data-staffn]', card).textContent = `(${fa(adms.length)} مدیر · ${fa(ag.length)} مشاور)`;
+      const rank = p => p.boss ? 2 : p.role === 'admin' ? 1 : 0;
+      $('[data-staff]', card).innerHTML = s.staff.sort((a, b) => rank(b) - rank(a)).map(p => `<div class="tr" style="padding:6px 0"><div class="mid"><b>${esc(p.full_name)}</b> <span class="tag${p.role === 'admin' ? ' sale' : ''}">${p.boss ? 'مدیر اصلی بنگاه' : p.role === 'admin' ? 'مدیر' : 'مشاور'}</span>${p.active ? '' : ' <span class="tag bad">غیرفعال</span>'}
         <div class="muted">${esc(faStr(p.phone || ''))}${p.phone ? ' · ' : ''}عضو از ${p.created_at ? new Date(p.created_at).toLocaleDateString('fa-IR') : '—'} · ${fa(p.listings)} آگهی${p.last_login ? ' · آخرین ورود ' + ago(p.last_login) : ''}</div></div>
         ${p.boss ? '' : `<button class="btn sm danger" data-delst="${esc(p.id)}" data-name="${esc(p.full_name)}">حذف</button>`}</div>`).join('') || '<div class="muted">هنوز کسی عضو نشده</div>';
       $$('[data-delst]', card).forEach(b => b.addEventListener('click', () => {
@@ -180,8 +180,8 @@ async function panelAgencies(pt) {
   $$('[data-slug]', pt).forEach(card => {
     const slug = card.dataset.slug, out = $('[data-out]', card);
     $('[data-renew]', card)?.addEventListener('click', e => {
-      const x = REG.tenants[slug], p = $('[data-plan]', card).value, price = (tiers[x.tier] || tiers.silver).prices[p] || 0;
-      if (confirm(`اشتراک «${x.name}»\nبسته: ${PLANS[p].name} — سطح ${(tiers[x.tier] || tiers.silver).name}\nمبلغ: ${tomanTxt(price)}\nپول را گرفته‌اید و تمدید ثبت شود؟`)) act(e.target, () => O.renew(slug, p), 'تمدید شد ✓');
+      const x = REG.tenants[slug], p = $('[data-plan]', card).value;
+      if (confirm(`اشتراک «${x.name}»\nمدت: ${PLANS[p].name} — سطح ${(tiers[x.tier] || tiers.silver).name}\nتمدید ثبت شود؟`)) act(e.target, () => O.renew(slug, p), 'تمدید شد ✓');
     });
     $('[data-srchsave]', card).addEventListener('click', e => {
       const raw = $('[data-srch]', card).value, list = parseSearches(raw);
@@ -231,11 +231,71 @@ async function panelAgencies(pt) {
   });
   $('#ag-tiers').addEventListener('submit', e => {
     e.preventDefault(); const f = e.target;
-    const t = Object.fromEntries(TIER_KEYS.map(k => [k, { name: f[k + '-name'].value.trim() || DEF_TIERS[k].name, daily: Math.max(0, toNum(f[k + '-daily'].value) || 0), weekly: Math.max(0, toNum(f[k + '-weekly'].value) || 0), every: +f[k + '-every'].value,
-      prices: Object.fromEntries(SELL.map(p => [p, Math.round(millions(f[k + '-' + p].value) * 1e6)])) }]));
+    const t = Object.fromEntries(TIER_KEYS.map(k => [k, { name: f[k + '-name'].value.trim() || DEF_TIERS[k].name, daily: Math.max(0, toNum(f[k + '-daily'].value) || 0), weekly: Math.max(0, toNum(f[k + '-weekly'].value) || 0), every: +f[k + '-every'].value }]));
     act($('button', f), () => O.saveTiers(t), 'سطح‌ها ذخیره شد');
   });
   $('#ag-sup').addEventListener('submit', e => { e.preventDefault(); act($('button', e.target), () => O.saveSupport({ name: e.target.name.value.trim(), phone: e.target.phone.value.trim() }), 'ذخیره شد'); });
+}
+
+/* تب «مدیران» (فقط مدیر اصلی): مدیرهای هر بنگاه — مدیر اصلی بنگاه + مدیرهای اضافه که شما تعیین می‌کنید.
+   افزودن مدیر، لینک دعوت/رمز تازه، قطع دسترسی و حذف. */
+async function tenantAdminsBox(box) {
+  const O = DB.owner; if (!O) { box.innerHTML = ''; return; }
+  try { if (!(await O.load())) { box.innerHTML = '<div class="card small row"><span style="flex:1">برای دیدن و افزودن مدیرهای بنگاه‌ها، یک بار «اتصال مدیریت کل» را در تب «بنگاه‌ها» انجام دهید.</span><a class="btn sm" href="#panel/agencies">رفتن به بنگاه‌ها</a></div>'; return; } }
+  catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  REG = await O.registry();
+  const list = Object.entries(REG.tenants || {}).sort((a, b) => (b[1].created || '').localeCompare(a[1].created || ''));
+  if (!list.length) { box.innerHTML = '<div class="muted small" style="padding:8px">هنوز بنگاهی نساخته‌اید (تب «بنگاه‌ها»).</div>'; return; }
+  const again = () => tenantAdminsBox(box);
+  box.innerHTML = list.map(([slug, x], i) => { const hue = HUES[i % HUES.length]; return `
+    <div class="card stack" data-ts="${esc(slug)}" style="border:2px solid hsl(${hue} 60% 45%);background:hsla(${hue},70%,50%,.07);margin-bottom:12px">
+      <div class="row"><b style="flex:1;font-size:16px">🏢 ${esc(x.name)}</b><span class="small muted" data-n></span></div>
+      <div class="tbl" data-adl><div class="small muted">در حال خواندن…</div></div>
+      ${O.hasToken(slug) ? `<details class="small"><summary style="cursor:pointer"><b>${I.plus.replace('<svg', '<svg style="width:14px;height:14px;vertical-align:-2px"')} افزودن مدیر برای ${esc(x.name)}</b></summary>
+        <form class="stack" data-addadm style="margin-top:8px">
+          <div class="grid3"><input name="name" required placeholder="نام و نام خانوادگی"><input name="phone" inputmode="tel" placeholder="موبایل"><input name="pw" required minlength="6" dir="ltr" placeholder="رمز برای او (حداقل ۶ حرف)" autocomplete="off"></div>
+          <p class="muted" style="margin:0">این مدیر همان اختیارات مدیر بنگاه را دارد: آگهی‌ها، مشتری‌ها، فایل‌های دیوار، و افزودن یا حذف مشاور. فقط شما می‌توانید مدیر اضافه یا حذف کنید.</p>
+          <button class="btn sm primary" style="align-self:flex-start">افزودن مدیر و ساخت لینک دعوت</button></form></details>`
+      : '<div class="small muted">برای افزودن مدیر، اول توکن این بنگاه را در تب «بنگاه‌ها» ثبت کنید.</div>'}
+      <div data-out></div></div>`; }).join('');
+  for (const [slug, x] of list) {
+    const card = $(`[data-ts="${slug}"]`, box), out = $('[data-out]', card);
+    const act = async (btn, fn, ok) => { btn.disabled = true; try { await fn(); toast(ok); again(); } catch (e) { toast(e.message, 5000); btn.disabled = false; } };
+    O.stats(slug).then(s => {
+      const adms = s.staff.filter(p => p.role === 'admin').sort((a, b) => b.boss - a.boss);
+      $('[data-n]', card).textContent = `${fa(adms.length)} مدیر · ${fa(s.agents)} مشاور`;
+      $('[data-adl]', card).innerHTML = adms.map(a => `<div class="tr"><div class="avatar" style="width:40px;height:40px;font-size:16px">${esc((a.full_name || '؟')[0])}</div>
+        <div class="mid"><b>${esc(a.full_name)} <span class="tag${a.boss ? ' ok' : ' sale'}">${a.boss ? 'مدیر اصلی بنگاه' : 'مدیر'}</span>${a.active ? '' : ' <span class="tag bad">غیرفعال</span>'}</b>
+        <div class="small muted">${a.phone ? `<a href="tel:${esc(a.phone)}" dir="ltr">${esc(faStr(a.phone))}</a> · ` : ''}عضو از ${a.created_at ? new Date(a.created_at).toLocaleDateString('fa-IR') : '—'} · ${fa(a.logins || 0)} بار ورود · ${fa(a.listings)} آگهی</div>
+        <div class="small muted">آخرین ورود: ${a.last_login ? ago(a.last_login) : '—'}</div>
+        <div class="row" style="margin-top:4px">${O.hasToken(slug) ? `<button class="btn sm" data-ainv="${esc(a.id)}" data-name="${esc(a.full_name)}" data-phone="${esc(a.phone || '')}">رمز تازه و لینک دعوت</button>` : ''}
+          ${a.boss ? '' : `<label class="check small"><input type="checkbox" data-aact="${esc(a.id)}"${a.active ? ' checked' : ''}> دسترسی فعال</label>
+          <button class="btn sm danger" data-adel="${esc(a.id)}" data-name="${esc(a.full_name)}">حذف</button>`}</div></div></div>`).join('') || '<div class="small muted">هنوز مدیری ثبت نشده</div>';
+      $$('[data-ainv]', card).forEach(b => b.addEventListener('click', async () => {
+        const pw = prompt(`یک رمز تازه برای «${b.dataset.name}» بنویسید (حداقل ۶ حرف). رمز قبلی او عوض می‌شود:`); if (pw == null) return;
+        if (pw.length < 6) return toast('رمز باید حداقل ۶ حرف باشد');
+        b.disabled = true;
+        try { showInviteBox(out, REG.tenants[slug], await O.adminInvite(slug, b.dataset.ainv, pw), { name: b.dataset.name, phone: b.dataset.phone }); out.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) { toast(e.message, 5000); } finally { b.disabled = false; }
+      }));
+      $$('[data-aact]', card).forEach(c => c.addEventListener('change', () => {
+        if (!c.checked && !confirm('دسترسی این مدیر قطع شود؟ (اطلاعاتش پاک نمی‌شود)')) { c.checked = true; return; }
+        act(c, () => O.setStaffActive(slug, c.dataset.aact, c.checked), 'ذخیره شد');
+      }));
+      $$('[data-adel]', card).forEach(b => b.addEventListener('click', () => {
+        if (confirm(`«${b.dataset.name}» از مدیرهای «${x.name}» برای همیشه حذف شود؟\nآگهی‌هایش به نام مدیر اصلی همان بنگاه می‌ماند.`)) act(b, () => O.removeStaff(slug, b.dataset.adel), 'حذف شد');
+      }));
+    }).catch(e => { $('[data-adl]', card).innerHTML = `<div class="small muted">خوانده نشد: ${esc(e.message)}</div>`; });
+    $('[data-addadm]', card)?.addEventListener('submit', async e => {
+      e.preventDefault(); const f = e.target, b = $('button', f), who = { name: f.name.value.trim(), phone: f.phone.value.trim() };
+      b.disabled = true; b.textContent = 'در حال افزودن…';
+      try {
+        const r = await O.addAdmin(slug, { ...who, pw: f.pw.value });
+        toast('مدیر اضافه شد ✓'); f.reset(); b.disabled = false; b.textContent = 'افزودن مدیر و ساخت لینک دعوت';
+        const keep = document.createElement('div'); showInviteBox(keep, REG.tenants[slug], r.link, who);
+        await tenantAdminsBox(box); $(`[data-ts="${slug}"] [data-out]`, box)?.appendChild(keep); keep.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      } catch (err) { toast(err.message, 6000); b.disabled = false; b.textContent = 'افزودن مدیر و ساخت لینک دعوت'; }
+    });
+  }
 }
 
 // ثبت توکن مخصوص یک بنگاه (فقط به دو مخزن همان بنگاه دسترسی دارد)
@@ -262,13 +322,14 @@ function bindTokenBox(root, slug, bossPw, after) {
     } catch (e) { toast(e.message, 6000); btn.disabled = false; btn.textContent = 'ثبت توکن'; }
   });
 }
-function showInviteBox(box, x, link) {
-  const boss = 'مدیر ' + x.name;
-  const msg = `سلام،\nپنل ${x.name} در سامانه املاک آماده است.\nاین لینک را روی گوشی خود باز کنید و رمز را بزنید:\n${link}\nرمز را جداگانه به شما می‌گویم.\n\nسایت آگهی‌های شما برای مشتری‌ها:\n${siteOf(Object.keys(REG.tenants).find(k => REG.tenants[k] === x))}`;
+function showInviteBox(box, x, link, who) {
+  const boss = who ? `${who.name} (مدیر ${x.name})` : 'مدیر ' + x.name;
+  const msg = `سلام${who ? ' ' + who.name : ''}،\n${who ? `شما به‌عنوان مدیر ${x.name} در سامانه املاک تعریف شدید.` : `پنل ${x.name} در سامانه املاک آماده است.`}\nاین لینک را روی گوشی خود باز کنید و رمز را بزنید:\n${link}\nرمز را جداگانه به شما می‌گویم.\n\nسایت آگهی‌های شما برای مشتری‌ها:\n${siteOf(Object.keys(REG.tenants).find(k => REG.tenants[k] === x))}`;
+  const wa = who?.phone || x.phone;
   box.innerHTML = `<div class="stack" style="padding:10px;border-radius:12px;border:1px solid var(--accent)"><b class="small">لینک دعوت ${esc(boss)}</b>
     <p class="small muted" style="margin:0">لینک را بفرستید و <b>رمز را جداگانه</b> بگویید.</p>
     <input readonly dir="ltr" value="${esc(link)}" onclick="this.select()">
-    <div class="row"><button class="btn sm" data-cp>کپی لینک</button>${x.phone ? `<a class="btn sm primary" target="_blank" rel="noopener" href="https://wa.me/${esc(waPhone(x.phone))}?text=${encodeURIComponent(msg)}">${I.chat} واتس‌اپ به دفتر</a>` : ''}</div></div>`;
+    <div class="row"><button class="btn sm" data-cp>کپی لینک</button>${wa ? `<a class="btn sm primary" target="_blank" rel="noopener" href="https://wa.me/${esc(waPhone(wa))}?text=${encodeURIComponent(msg)}">${I.chat} ${who?.phone ? 'واتس‌اپ به ' + esc(who.name) : 'واتس‌اپ به دفتر'}</a>` : ''}</div></div>`;
   $('[data-cp]', box).addEventListener('click', () => copyText(link));
 }
 

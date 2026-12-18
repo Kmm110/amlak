@@ -343,6 +343,11 @@ function GitHubDB() {
       catch (e) { if (![409, 422].includes(e.status) || i > 3) throw e; }
     }
   }
+  // بازنویسی public.json یک بنگاه زیرمجموعه (فهرست مشاوران عمومی) با توکن مدیر کل
+  async function tPublish(x, d) {
+    const pub = d.pub?.repo || x.publicRepo, cur = await ghM(`/repos/${pub}/contents/public.json`).catch(() => null);
+    await ghM(`/repos/${pub}/contents/public.json`, { method: 'PUT', body: JSON.stringify({ message: 'به‌روزرسانی مشاوران', content: toB64(JSON.stringify(publicView(d))), ...(cur?.sha ? { sha: cur.sha } : {}) }) });
+  }
   const ownerId = () => (P?.staff.find(s => s.owner) || P?.staff.filter(s => s.role === 'admin').sort((a, b) => a.created_at.localeCompare(b.created_at))[0])?.id;
   const deny = () => { throw new Error('شما اجازه این کار را ندارید'); };
   function publicView(d) {
@@ -518,7 +523,7 @@ function GitHubDB() {
         return { admins: st.filter(s => s.role === 'admin' && s.active).length, agents: st.filter(s => s.role === 'agent' && s.active).length, listings: ls.length, active: ls.filter(l => l.status === 'active').length,
           divarToday: d.divarDaily?.day === today ? d.divarDaily.n : 0, divarWeek: weekSum(d.divarDays), lastLogin: lastLog?.at || null, lastWho: lastLog ? st.find(s => s.id === lastLog.uid)?.full_name : null,
           boss: boss ? { id: boss.id, full_name: boss.full_name, phone: boss.phone || '' } : null,
-          staff: st.map(s => ({ id: s.id, full_name: s.full_name, phone: s.phone || '', role: s.role, active: !!s.active, boss: s.id === boss?.id, created_at: s.created_at, last_login: s.last_login || null, listings: ls.filter(l => l.agent_id === s.id).length })) };
+          staff: st.map(s => ({ id: s.id, full_name: s.full_name, phone: s.phone || '', role: s.role, active: !!s.active, boss: s.id === boss?.id, created_at: s.created_at, last_login: s.last_login || null, logins: s.logins || 0, listings: ls.filter(l => l.agent_id === s.id).length })) };
       },
       // حذف همیشگی یک مشاور از یک بنگاه؛ آگهی‌هایش به مدیر همان بنگاه سپرده می‌شود
       async removeStaff(slug, id) {
@@ -531,8 +536,38 @@ function GitHubDB() {
           d.listings.forEach(l => { if (l.agent_id === id) l.agent_id = boss.id; });
           return d;
         }, 'حذف مشاور توسط مدیر سامانه');
-        const pub = d.pub?.repo || x.publicRepo, cur = await ghM(`/repos/${pub}/contents/public.json`).catch(() => null);
-        await ghM(`/repos/${pub}/contents/public.json`, { method: 'PUT', body: JSON.stringify({ message: 'به‌روزرسانی مشاوران', content: toB64(JSON.stringify(publicView(d))), ...(cur?.sha ? { sha: cur.sha } : {}) }) });
+        await tPublish(x, d);
+      },
+      // مدیر اضافه برای یک بنگاه (همان اختیارات مدیر بنگاه: آگهی‌ها، مشاوران، دیوار)؛ لینک دعوتش هم ساخته می‌شود
+      async addAdmin(slug, o) {
+        guardOwner(); const x = REG.tenants[slug];
+        if (!VAULT?.tenants?.[slug]) throw new Error('اول توکن این بنگاه را در تب «بنگاه‌ها» ثبت کنید');
+        const name = String(o.name || '').trim(); if (!name) throw new Error('نام مدیر را بنویسید');
+        if (String(o.pw || '').length < 6) throw new Error('رمز باید حداقل ۶ حرف باشد');
+        const h = await hashPw(o.pw), u = { id: uid8(), full_name: name, phone: String(o.phone || '').trim(), bio: 'مدیر بنگاه', role: 'admin', active: true, ...h, created_at: new Date().toISOString(), added_by: 'system' };
+        const d = await tMutate(x.privateRepo, d => {
+          if (d.staff.some(s => normName(s.full_name) === normName(name))) throw new Error('این نام در این بنگاه قبلا ثبت شده است؛ نام را کمی متفاوت بنویسید');
+          d.staff.push(u); return d;
+        }, 'مدیر جدید توسط مدیر سامانه');
+        await tPublish(x, d);
+        return { id: u.id, link: await this.adminInvite(slug, u.id, o.pw, true) };
+      },
+      // لینک دعوت هر مدیرِ یک بنگاه؛ رمز تازه برای او گذاشته می‌شود (fresh: رمز همین الان هنگام ساخت گذاشته شده)
+      async adminInvite(slug, id, pw, fresh) {
+        guardOwner(); const x = REG.tenants[slug], tok = VAULT?.tenants?.[slug];
+        if (!tok) throw new Error('اول توکن این بنگاه را ثبت کنید');
+        if (!fresh) {
+          const h = await hashPw(pw);
+          await tMutate(x.privateRepo, d => { const b = d.staff.find(s => s.id === id && s.role === 'admin'); if (!b) throw new Error('این مدیر پیدا نشد'); Object.assign(b, h, { active: true }); return 1; }, 'رمز تازه مدیر بنگاه');
+        }
+        const code = await sealInvite(pw, { repo: x.privateRepo, token: tok, uid: id, tenant: slug });
+        return location.origin + location.pathname + '?a=' + slug + '#join/' + code;
+      },
+      // روشن/خاموش کردن دسترسی یک مدیر (به‌جز مدیر اصلی بنگاه)
+      async setStaffActive(slug, id, on) {
+        guardOwner(); const x = REG.tenants[slug];
+        const d = await tMutate(x.privateRepo, d => { const u = d.staff.find(s => s.id === id); if (!u) throw new Error('این نفر پیدا نشد'); if (u.owner) throw new Error('دسترسی مدیر اصلی بنگاه را نمی‌شود قطع کرد'); u.active = !!on; return d; }, on ? 'فعال کردن مدیر' : 'قطع دسترسی مدیر');
+        await tPublish(x, d);
       },
       hasToken: slug => !!VAULT?.tenants?.[slug],
       async setTenantToken(slug, token) {
@@ -549,12 +584,10 @@ function GitHubDB() {
       },
       // لینک دعوت مدیر بنگاه (رمز تازه برای او گذاشته می‌شود)
       async bossInvite(slug, pw) {
-        guardOwner(); const x = REG.tenants[slug], tok = VAULT?.tenants?.[slug];
-        if (!tok) throw new Error('اول توکن این بنگاه را ثبت کنید');
-        const h = await hashPw(pw);
-        const id = await tMutate(x.privateRepo, d => { const b = d.staff.find(s => s.owner) || d.staff.find(s => s.role === 'admin'); Object.assign(b, h, { active: true }); return b.id; }, 'رمز تازه مدیر بنگاه');
-        const code = await sealInvite(pw, { repo: x.privateRepo, token: tok, uid: id, tenant: slug });
-        return location.origin + location.pathname + '?a=' + slug + '#join/' + code;
+        guardOwner(); const x = REG.tenants[slug];
+        if (!VAULT?.tenants?.[slug]) throw new Error('اول توکن این بنگاه را ثبت کنید');
+        const d = await tRead(x.privateRepo), b = d.staff.find(s => s.owner) || d.staff.find(s => s.role === 'admin');
+        return this.adminInvite(slug, b.id, pw);
       }
     },
     async activity() { if (dev?.uid !== ownerId()) deny(); await loadPriv(); return { staff: P.staff.map(s => clone(pubMe(s))), log: clone(P.log || []) }; },
@@ -626,8 +659,10 @@ function GitHubDB() {
       await mutate(d => { Object.assign(d.staff.find(s => s.id === id), h); if (rewrap && d.vault) d.vault.wrap = rewrap; }, 'تغییر رمز', false);
     },
     // حذف همیشگی (فقط مدیر اصلی)؛ آگهی‌های او به خود مدیر اصلی سپرده می‌شود
+    // در بنگاه‌های زیرمجموعه هر مدیرِ همان بنگاه می‌تواند مشاور (نه مدیر) را حذف کند
     async removeStaff(id) {
-      if (dev?.uid !== ownerId() || id === ownerId()) deny();
+      if (id === ownerId()) deny();
+      if (TENANT === 'main' ? dev?.uid !== ownerId() : !admin() || P.staff.find(s => s.id === id)?.role === 'admin') deny();
       await mutate(d => { if (!d.staff.some(s => s.id === id)) throw new Error('این نفر پیدا نشد'); const o = ownerId(); d.staff = d.staff.filter(s => s.id !== id); d.listings.forEach(l => { if (l.agent_id === id) l.agent_id = o; }); }, 'حذف مشاور');
     },
     async setCode(id, code) { if (!admin()) deny(); await mutate(d => { setCodeIn(d, d.staff, id, code); }, 'کد آگهی', false); },
@@ -667,7 +702,8 @@ function GitHubDB() {
     async incViews() { },
     async agents() { return P && dev?.uid ? clone(publicView(P).agents) : clone((await loadPublic()).agents); },
     // مدیر اصلی از دید بقیه ادمین‌ها پنهان است
-    async profiles() { if (!admin()) return [clone(pubMe(me()))]; const o = ownerId(); return P.staff.filter(s => dev.uid === o || s.id === dev.uid || s.role !== 'admin').map(s => clone(pubMe(s))); },
+    // در بنگاه‌های زیرمجموعه مدیرها را فقط مدیر اصلی سامانه (از تب «مدیران») اضافه و حذف می‌کند؛ پس در «مشاوران» دیده نمی‌شوند
+    async profiles() { if (!admin()) return [clone(pubMe(me()))]; const o = ownerId(); return P.staff.filter(s => (TENANT === 'main' && dev.uid === o) || s.id === dev.uid || s.role !== 'admin').map(s => clone(pubMe(s))); },
     async updateProfile(id, patch) {
       if (id !== dev.uid && !admin()) deny();
       if (id === ownerId() && dev.uid !== id) deny();
@@ -1545,26 +1581,8 @@ function viewExpired() {
   view().innerHTML = `<div class="empty">${I.user}<h3>${s.suspended ? `اشتراک ${esc(CFG.name)} متوقف شده است` : s.exp ? `اشتراک ${esc(CFG.name)} در تاریخ ${s.exp.toLocaleDateString('fa-IR')} به پایان رسیده است` : `اشتراک ${esc(CFG.name)} هنوز فعال نشده است`}</h3>
     <p>برای ${s.exp ? 'تمدید' : 'فعال‌سازی'} اشتراک با پشتیبانی سامانه تماس بگیرید${sup.name ? ': ' + esc(sup.name) : ''}. آگهی‌ها و اطلاعات شما محفوظ است.</p>
     ${sup.phone ? `<a class="btn primary" href="tel:${esc(sup.phone)}">${I.phone} ${esc(faStr(sup.phone))}</a>` : ''}
-    <div class="row" style="justify-content:center;margin-top:10px"><button class="btn" onclick="location.reload()">بررسی دوباره</button><button class="btn danger" id="out">خروج</button></div></div>
-    <div style="max-width:760px;margin:0 auto">${tariffHTML()}</div>`;
+    <div class="row" style="justify-content:center;margin-top:10px"><button class="btn" onclick="location.reload()">بررسی دوباره</button><button class="btn danger" id="out">خروج</button></div></div>`;
   $('#out').addEventListener('click', logout);
-}
-// جدول تعرفه‌ها برای مدیر بنگاه (و صفحه پایان اشتراک)
-function tariffHTML() {
-  const cur = TEN?.tier, sup = REG?.support || {};
-  const keys = ['silver', 'gold', 'platinum'];
-  const hist = (TEN?.history || []).slice(0, 10);
-  return `<div class="card stack" style="margin-top:12px"><h3>تعرفه اشتراک‌ها</h3>
-    <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:14px;text-align:center">
-      <tr><th style="text-align:right;padding:8px">سطح</th>${SELL.map(p => `<th style="padding:8px">${PLANS[p].name}</th>`).join('')}</tr>
-      ${keys.map(k => { const t = tierFull(k); return `<tr style="border-top:1px solid var(--line);${k === cur ? 'background:var(--sunk);font-weight:700' : ''}">
-        <td style="text-align:right;padding:8px">${esc(t.name)}${k === cur ? ' <span class="tag ok">سطح فعلی شما</span>' : ''}<div class="small muted" style="font-weight:400">دیوار: ${dailyTxt(t)}</div></td>
-        ${SELL.map(p => `<td style="padding:8px">${t.prices[p] ? tomanTxt(t.prices[p]) : '—'}</td>`).join('')}</tr>`; }).join('')}
-    </table></div>
-    <p class="small muted" style="margin:0">آگهی‌های دیوار فقط از محدوده‌ای که مدیر سامانه برای بنگاه شما تعیین کرده آورده می‌شود. برای افزودن محدوده دیگر، خرید یا تمدید اشتراک با پشتیبانی سامانه تماس بگیرید${sup.name ? ': ' + esc(sup.name) : ''}.</p>
-    ${sup.phone ? `<a class="btn primary" style="align-self:flex-start" href="tel:${esc(sup.phone)}">${I.phone} ${esc(faStr(sup.phone))}</a>` : ''}
-    ${hist.length ? `<details class="small"><summary style="cursor:pointer" class="muted">سابقه اشتراک شما</summary>${hist.map(h => `<div class="muted">${new Date(h.at).toLocaleDateString('fa-IR')} — ${PLANS[h.plan]?.name || fa(h.days) + ' روز'}${h.tier ? ' · ' + esc(tierFull(h.tier).name) : ''}</div>`).join('')}</details>` : ''}
-  </div>`;
 }
 async function logout() { if (WATCH.on) { const keep = wcfg().on; watchStop(); wsave({ on: keep }); } await DB.signOut(); S.me = null; invalidate(); go('sale'); }
 
@@ -1582,13 +1600,13 @@ async function viewPanel(tab, reuse) {
   const newLeads = leads.filter(x => x.status === 'new').length;
   const nDue = typeof loadBuyers === 'function' ? dueBuyers(await loadBuyers().catch(() => [])).length : 0;
   const tabs = [['listings', admin ? 'همه آگهی‌ها' : 'آگهی‌های من'], ['buyers', `مشتری‌ها${nDue ? ` (📞${fa(nDue)})` : ''}`], ...(DB.divarList ? [['divar', 'فایل‌های دیوار']] : []), ...(DB.caps.leads ? [['leads', `درخواست‌ها${newLeads ? ` (${fa(newLeads)})` : ''}`]] : []),
-    ...(admin ? [['agents', 'مشاوران'], ['designs', 'طراحی‌ها']] : []), ...(DB.isOwner?.() ? [['admins', 'مدیران']] : []), ...(DB.owner && DB.isOwner?.() ? [['agencies', 'بنگاه‌ها'], ['crm', 'CRM']] : []), ...(admin && TENANT !== 'main' ? [['plans', 'تعرفه‌ها']] : []), ['me', 'حساب من']];
+    ...(admin ? [['agents', 'مشاوران'], ['designs', 'طراحی‌ها']] : []), ...(TENANT === 'main' && DB.isOwner?.() ? [['admins', 'مدیران']] : []), ...(DB.owner && DB.isOwner?.() ? [['agencies', 'بنگاه‌ها'], ['crm', 'CRM']] : []), ['me', 'حساب من']];
   const sub = subState();
   view().innerHTML = `
     <div class="row" style="margin-bottom:12px"><h2 style="flex:1">${admin ? 'پنل مدیریت' : 'پنل مشاور'}</h2>
       <a class="btn primary" href="#edit/new">${I.plus} ثبت آگهی</a></div>
     <div id="mig"></div>
-    ${!sub.main ? `<div class="card small row" style="margin-bottom:12px;border-color:var(--${sub.days <= 5 ? 'warn' : 'line'})"><span style="flex:1">${TEN?.trial ? '<span class="tag warn">آزمایشی</span> ' : ''}اشتراک <b>${esc(sub.tier.name)}</b>${PLANS[TEN?.plan] && !TEN?.trial ? ` (${PLANS[TEN.plan].short})` : ''} · ${sub.days <= 5 ? '⚠️ ' : ''}${fa(sub.days)} روز مانده (تا ${sub.exp.toLocaleDateString('fa-IR')})</span><span class="muted">دیوار: ${dailyTxt(sub.tier)}</span>${admin ? ' <a class="btn sm" href="#panel/plans">تعرفه‌ها و تمدید</a>' : ''}</div>` : ''}
+    ${!sub.main ? `<div class="card small row" style="margin-bottom:12px;border-color:var(--${sub.days <= 5 ? 'warn' : 'line'})"><span style="flex:1">${TEN?.trial ? '<span class="tag warn">آزمایشی</span> ' : ''}اشتراک <b>${esc(sub.tier.name)}</b>${PLANS[TEN?.plan] && !TEN?.trial ? ` (${PLANS[TEN.plan].short})` : ''} · ${sub.days <= 5 ? '⚠️ ' : ''}${fa(sub.days)} روز مانده (تا ${sub.exp.toLocaleDateString('fa-IR')})</span><span class="muted">دیوار: ${dailyTxt(sub.tier)}</span></div>` : ''}
     ${admin && DB.storage ? '<div id="stor"></div>' : ''}
     <div class="stats" style="margin-bottom:14px">
       <div class="stat"><small>آگهی فعال</small><b>${fa(mine.filter(l => l.status === 'active').length)}</b></div>
@@ -1609,11 +1627,10 @@ async function viewPanel(tab, reuse) {
   else if (tab === 'divar' && DB.divarList) await panelDivar(pt);
   else if (tab === 'leads' && DB.caps.leads) panelLeads(pt, leads, all);
   else if (tab === 'agents' && admin) await panelAgents(pt, all, leads);
-  else if (tab === 'admins' && DB.isOwner?.()) await panelAdmins(pt, all);
+  else if (tab === 'admins' && TENANT === 'main' && DB.isOwner?.()) await panelAdmins(pt, all);
   else if (tab === 'agencies' && DB.owner && DB.isOwner?.()) await panelAgencies(pt);
   else if (tab === 'crm' && DB.owner && DB.isOwner?.()) await panelCRM(pt);
   else if (tab === 'designs' && admin) await panelDesigns(pt);
-  else if (tab === 'plans' && admin && TENANT !== 'main') pt.innerHTML = tariffHTML();
   else panelMe(pt);
 }
 
@@ -1711,11 +1728,11 @@ async function panelAgents(pt, all, leads) {
       ${isAdmin() ? `<label class="row small" style="gap:6px;margin-top:4px">کد آگهی <input data-code="${p.id}" value="${esc(p.code || '')}" maxlength="3" dir="ltr" placeholder="MM" style="width:70px;min-height:30px;padding:2px 8px;text-transform:uppercase">${p.code ? `<span class="muted">آخرین: <b dir="ltr">${esc(all.filter(l => l.agent_id === p.id && (l.ref || '').startsWith(p.code)).map(l => l.ref).sort((a, b) => +b.slice(p.code.length) - +a.slice(p.code.length))[0] || '—')}</b></span>` : ''}</label>` : ''}
       <div class="small muted">${fa(n.length)} آگهی · ${fa(n.filter(l => l.status === 'active').length)} فعال${DB.caps.views ? ` · ${fa(n.reduce((s, l) => s + (l.views || 0), 0))} بازدید` : ''}${DB.caps.leads ? ` · ${fa(lc)} درخواست` : ''}</div>
       ${self ? '<div class="small">(شما)</div>' : `<div class="row" style="margin-top:4px">
-        ${!gh || DB.isOwner() ? `<select data-role="${p.id}" ${sel}>${opts(Object.entries(ROLES).filter(([k]) => (!gh || k !== 'pending') && (TENANT === 'main' || k !== 'admin' || p.role === 'admin')), p.role)}</select>` : ''}
+        ${!gh || (TENANT === 'main' && DB.isOwner()) ? `<select data-role="${p.id}" ${sel}>${opts(Object.entries(ROLES).filter(([k]) => (!gh || k !== 'pending') && (TENANT === 'main' || k !== 'admin' || p.role === 'admin')), p.role)}</select>` : ''}
         <label class="check small"><input type="checkbox" data-act="${p.id}"${p.active ? ' checked' : ''}> فعال</label>
         ${p.role === 'pending' ? `<button class="btn sm primary" data-ok="${p.id}">تأیید به‌عنوان مشاور</button>` : ''}
         ${gh && p.active ? `<button class="btn sm" data-inv="${p.id}">رمز جدید و لینک دعوت</button>` : ''}
-        ${gh && DB.isOwner?.() && DB.removeStaff ? `<button class="btn sm danger" data-del="${p.id}" data-name="${esc(p.full_name || '')}">حذف</button>` : ''}</div>`}</div></div>`;
+        ${gh && DB.removeStaff && (TENANT === 'main' ? DB.isOwner?.() : p.role !== 'admin') ? `<button class="btn sm danger" data-del="${p.id}" data-name="${esc(p.full_name || '')}">حذف</button>` : ''}</div>`}</div></div>`;
   }).join('')}</div>`;
   const upd = async (id, patch) => { try { await DB.updateProfile(id, patch); S.agents = null; S.panel = null; toast('ذخیره شد', 1200); viewPanel('agents'); } catch (e) { toast(e.message); } };
   $$('[data-code]').forEach(i => i.addEventListener('change', async () => {
@@ -1723,7 +1740,7 @@ async function panelAgents(pt, all, leads) {
     catch (e) { toast(e.message, 5000); }
   }));
   $$('[data-del]').forEach(b => b.addEventListener('click', async () => {
-    if (!confirm(`«${b.dataset.name}» برای همیشه حذف شود؟\nآگهی‌هایش به نام شما می‌ماند.`)) return;
+    if (!confirm(`«${b.dataset.name}» برای همیشه حذف شود؟\nآگهی‌هایش به نام ${TENANT === 'main' ? 'شما' : 'مدیر اصلی بنگاه'} می‌ماند.`)) return;
     b.disabled = true;
     try { await DB.removeStaff(b.dataset.del); S.agents = null; S.panel = null; toast('حذف شد'); viewPanel('agents', true); } catch (e) { toast(e.message); b.disabled = false; }
   }));
@@ -1872,7 +1889,7 @@ async function panelDivar(pt) {
     : `<div class="card small">📂 این‌ها فایل‌های دیواری است که مدیر بنگاه به شما سپرده است. هر فایل یک پیش‌نویس به نام شما دارد؛ با مالک تماس بگیرید، آگهی را کامل کنید و وضعیتش را عوض کنید.</div>`}
     ${isAdmin() ?`<div class="card stack" style="margin-top:12px"><b>${TENANT !== 'main' ? 'محدوده دیوار بنگاه شما' : 'جستجوهای آماده در دیوار'}</b>
       <div class="chips">${searches.map((x, i) => `<a class="chip" target="_blank" rel="noopener" href="${esc(x.url)}">${esc(x.name)}</a>${canSearch ? `<button class="chip" data-rs="${i}" aria-label="حذف" style="color:var(--bad)">×</button>` : ''}`).join('') || `<span class="small muted">${TENANT !== 'main' ? 'هنوز محدوده‌ای برای بنگاه شما تعیین نشده؛ با پشتیبانی سامانه تماس بگیرید' : 'هنوز جستجویی ذخیره نشده'}</span>`}</div>
-      ${TENANT !== 'main' ? '<p class="small muted" style="margin:0">این محدوده را مدیر سامانه تعیین می‌کند و دیده‌بان فقط از همین‌ها آگهی می‌آورد. برای افزودن محدوده دیگر، تب «تعرفه‌ها» را ببینید.</p>' : ''}
+      ${TENANT !== 'main' ? '<p class="small muted" style="margin:0">این محدوده را مدیر سامانه تعیین می‌کند و دیده‌بان فقط از همین‌ها آگهی می‌آورد. برای افزودن محدوده دیگر با پشتیبانی سامانه تماس بگیرید.</p>' : ''}
       ${canSearch ? `<form class="row" id="dss"><input name="name" placeholder="نام (مثلا: آپارتمان فروشی سعادت‌آباد)" style="flex:2;min-width:160px"><input name="url" placeholder="لینک جستجو در دیوار" dir="ltr" style="flex:3;min-width:160px"><button class="btn sm">ذخیره</button></form>
       <p class="small muted" style="margin:0">در دیوار فیلترها را بزنید (مثلا «آگهی‌دهنده: شخصی»)، لینک صفحه را کپی کنید و اینجا ذخیره کنید تا همه مشاوران با یک لمس باز کنند.</p>` : ''}</div>` : ''}
     <div class="row" style="margin:14px 0 8px"><h3 style="flex:1">فهرست (${fa(items.length)})</h3>
@@ -2022,23 +2039,33 @@ async function panelDivar(pt) {
 async function panelAdmins(pt, all) {
   const { staff, log } = await DB.activity();
   const by = Object.fromEntries(staff.map(s => [s.id, s]));
+  const self = by[S.me.id] || S.me;
   const admins = staff.filter(s => s.role === 'admin' && s.id !== S.me.id);
   const ACT = { login: 'ورود', created: 'ساخت حساب مدیر', join: 'عضویت با لینک دعوت' };
-  pt.innerHTML = `<p class="muted small" style="margin-top:0">این بخش فقط برای شما (مدیر اصلی) نمایش داده می‌شود. بقیه مدیرها نه این صفحه را می‌بینند و نه بقیه مدیرها را.</p>
-    <h3 style="margin-bottom:8px">مدیرها (${fa(admins.length)})</h3>
-    <div class="tbl">${admins.map(a => `<div class="tr"><div class="avatar" style="width:44px;height:44px;font-size:17px">${esc(a.full_name[0])}</div>
+  const av = n => `<div class="avatar" style="width:44px;height:44px;font-size:17px">${esc((n || '؟')[0])}</div>`;
+  pt.innerHTML = `<p class="muted small" style="margin-top:0">این بخش فقط برای شما (مدیر اصلی سامانه) نمایش داده می‌شود. مدیرهای دیگر و بنگاه‌ها این صفحه را نمی‌بینند.</p>
+    <h3 style="margin-bottom:8px">👑 مدیر اصلی</h3>
+    <div class="tbl"><div class="tr" style="border:2px solid var(--accent);border-radius:12px">${av(self.full_name)}
+      <div class="mid"><b>${esc(self.full_name || '')} <span class="tag ok">مدیر اصلی سامانه</span></b>
+      <div class="small muted">${self.phone ? esc(faStr(self.phone)) + ' · ' : ''}همه بنگاه‌ها، مدیرها و مشاوران زیر نظر شماست</div>
+      <div class="small muted">${fa(self.logins || 0)} بار ورود · آخرین ورود: ${self.last_login ? ago(self.last_login) : '—'}</div></div></div></div>
+    <h3 style="margin:16px 0 8px">مدیرهای بنگاه خود شما — ${esc(CFG.name || 'بنگاه اصلی')} (${fa(admins.length)})</h3>
+    <div class="tbl">${admins.map(a => `<div class="tr">${av(a.full_name)}
       <div class="mid"><b>${esc(a.full_name)} ${a.active ? '' : '<span class="tag bad">غیرفعال</span>'}</b>
       <div class="small muted">عضو از ${new Date(a.created_at).toLocaleDateString('fa-IR')} · ${fa(a.logins || 0)} بار ورود</div>
       <div class="small muted">آخرین ورود: ${a.last_login ? ago(a.last_login) : '—'} · ${fa(all.filter(l => l.agent_id === a.id).length)} آگهی</div>
-      <label class="check small" style="margin-top:4px"><input type="checkbox" data-adm="${a.id}"${a.active ? ' checked' : ''}> دسترسی فعال</label></div></div>`).join('') || '<div class="empty">هنوز مدیر دیگری عضو نشده است.</div>'}</div>
-    <h3 style="margin:16px 0 8px">آخرین ورودها</h3>
+      <label class="check small" style="margin-top:4px"><input type="checkbox" data-adm="${a.id}"${a.active ? ' checked' : ''}> دسترسی فعال</label></div></div>`).join('') || '<div class="muted small" style="padding:8px">مدیر دیگری در بنگاه خود شما نیست. (برای افزودن: تب «مشاوران» ← نقش «ادمین»)</div>'}</div>
+    <h3 style="margin:16px 0 8px">مدیرهای بنگاه‌ها</h3>
+    <div id="adm-ten">${typeof tenantAdminsBox === 'function' ? '<div class="spin"></div>' : ''}</div>
+    <h3 style="margin:16px 0 8px">آخرین ورودها (بنگاه خود شما)</h3>
     <div class="tbl">${log.slice(0, 40).map(e => { const u = by[e.uid]; return `<div class="tr" style="padding:8px 10px"><div class="mid">
-      <b style="font-weight:500">${esc(u?.full_name || 'حذف‌شده')} <span class="tag${u?.role === 'admin' ? ' sale' : ''}">${u?.role === 'admin' ? 'مدیر' : 'مشاور'}</span></b>
+      <b style="font-weight:500">${esc(u?.full_name || 'حذف‌شده')} <span class="tag${u?.role === 'admin' ? ' sale' : ''}">${u?.id === S.me.id ? 'مدیر اصلی' : u?.role === 'admin' ? 'مدیر' : 'مشاور'}</span></b>
       <div class="small muted">${ACT[e.action] || e.action} · ${ago(e.at)} · ${new Date(e.at).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })} · ${esc(e.device || '')}</div></div></div>`; }).join('') || '<div class="empty">هنوز ورودی ثبت نشده است.</div>'}</div>`;
   $$('[data-adm]').forEach(c => c.addEventListener('change', async () => {
     if (!c.checked && !confirm('دسترسی این مدیر قطع شود؟')) { c.checked = true; return; }
     try { await DB.updateProfile(c.dataset.adm, { active: c.checked }); S.agents = null; S.panel = null; toast('ذخیره شد', 1200); viewPanel('admins'); } catch (e) { toast(e.message); }
   }));
+  if (typeof tenantAdminsBox === 'function') tenantAdminsBox($('#adm-ten'));
 }
 
 async function panelDesigns(pt) {
