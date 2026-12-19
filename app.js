@@ -487,7 +487,7 @@ function GitHubDB() {
           await ghM(path, { method: 'PUT', body: JSON.stringify({ message: 'لوگوی بنگاه', content: b.logoB64, ...(cur?.sha ? { sha: cur.sha } : {}) }) });
           logo = `https://raw.githubusercontent.com/${pub}/main/brand/logo.png?v=${Date.now()}`;
         }
-        const brand = { ...(logo ? { logo } : {}), ...(b.bg ? { bg: b.bg } : {}), ...(b.accent ? { accent: b.accent } : {}), ...(+b.card ? { card: +b.card } : {}), ...(b.bright ? { bright: true } : {}), ...(+b.logoSize ? { logoSize: +b.logoSize } : {}) };
+        const brand = { ...(logo ? { logo } : {}), ...(b.bg ? { bg: b.bg } : {}), ...(b.accent ? { accent: b.accent } : {}), ...(b.panelLight ? { panel: { bg: '#f8f4ea', accent: lumc(b.accent || '#0f5c4d') > .45 ? mixc(b.accent, '#000000', .25) : b.accent, card: .06, bright: false } } : {}), ...(+b.card ? { card: +b.card } : {}), ...(b.bright ? { bright: true } : {}), ...(+b.logoSize ? { logoSize: +b.logoSize } : {}) };
         await regMutate(r => { const t = slug === 'main' ? (r.main = r.main || {}) : r.tenants[slug]; if (b.clear) delete t.brand; else t.brand = brand; });
       },
       async setActive(slug, on) { guardOwner(); await regMutate(r => { r.tenants[slug].active = !!on; }); },
@@ -1027,9 +1027,22 @@ function themeFrom(bg, accent, o = {}) {
     accent, 'accent-2': mixc(accent, dark ? '#ffffff' : '#000000', .15), 'accent-ink': lumc(accent) > .55 ? mixc('#000000', accent, .1) : '#ffffff',
     soft: mixc(bg, accent, dark ? .16 : .12), gold: accent } };
 }
+/* پنل روشن: اگر برند بنگاه panel داشته باشد، صفحه‌های پنل (مدیریت، ثبت آگهی، مشتری) با این رنگ‌ها و بقیه سایت با رنگ اصلی */
+let BRAND = null, BRAND_MODE = null;
+const panelTheme = b => b?.panel ? { ...b, ...b.panel, panel: null } : null;
+function paintTheme(b) {
+  const root = document.documentElement, th = themeFrom(b.bg, b.accent, b); if (!th) return null;
+  for (const [k, v] of Object.entries(th.vars)) root.style.setProperty('--' + k, v); root.style.colorScheme = th.dark ? 'dark' : 'light'; document.querySelector('meta[name=theme-color]')?.setAttribute('content', b.bg);
+  const wm = document.getElementById('brandWm'); if (wm) wm.style.opacity = th.dark ? .07 : .06;
+  return th;
+}
+function brandMode(name) {
+  const pb = panelTheme(BRAND); if (!pb) return;
+  const mode = ['panel', 'edit', 'dedit', 'buyer'].includes(name) ? 'panel' : 'site';
+  if (mode !== BRAND_MODE) { BRAND_MODE = mode; paintTheme(mode === 'panel' ? pb : BRAND); }
+}
 function applyBrand(b) {
-  if (!b) return; const root = document.documentElement, th = themeFrom(b.bg, b.accent, b);
-  if (th) { for (const [k, v] of Object.entries(th.vars)) root.style.setProperty('--' + k, v); root.style.colorScheme = th.dark ? 'dark' : 'light'; document.querySelector('meta[name=theme-color]')?.setAttribute('content', b.bg); }
+  if (!b) return; BRAND = b; BRAND_MODE = 'site'; const th = paintTheme(b);
   if (b.logo) {
     const mk = $('.brand .mark'), sz = Math.min(96, Math.max(36, +b.logoSize || 40));
     if (mk) { Object.assign(mk.style, { background: 'transparent', borderRadius: '50%', overflow: 'hidden', width: sz + 'px', height: sz + 'px' }); mk.innerHTML = `<img src="${esc(b.logo)}" alt="" style="width:100%;height:100%;object-fit:cover">`; }
@@ -1046,7 +1059,7 @@ function applyBrand(b) {
 }
 function renderChrome(name) {
   document.title = (CFG.name || 'املاک');
-  $('#appName').textContent = CFG.name || 'املاک';
+  $('#appName').textContent = CFG.name || 'املاک'; brandMode(name);
   $('#appTag').textContent = CFG.tagline || '';
   $('#who').innerHTML = S.me ? `<b>${esc(S.me.full_name || S.me.email)}</b><br>${ROLES[S.me.role] || ''}` : '';
   const fb = $('#favBtn'); if (fb) { fb.innerHTML = name === 'fav' ? I.heart : I.heartO; fb.style.color = name === 'fav' ? '#e8475a' : ''; }
