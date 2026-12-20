@@ -1795,12 +1795,25 @@ async function panelAgents(pt, all, leads) {
 }
 
 /* ---------- دیده‌بان دیوار: تا وقتی اپ روی این دستگاه باز است، جستجوهای آماده را مرتب بررسی می‌کند ---------- */
-const WATCH_MIN = 20;   // کمترین فاصله دو بررسی (ثانیه)؛ تندتر از این دیوار جلوی درخواست‌ها را می‌گیرد
+const WATCH_MIN = 5;   // کمترین فاصله دو بررسی (ثانیه)
+// ساعت دیده‌بان در یک Worker است، چون مرورگر setTimeout زبانه پنهان را تا یک دقیقه کند می‌کند
+const wClock = (() => {
+  let w = null, n = 0; const cb = {};
+  try {
+    w = new Worker(URL.createObjectURL(new Blob(['onmessage=e=>setTimeout(()=>postMessage(e.data[0]),e.data[1])'], { type: 'text/javascript' })));
+    w.onmessage = e => { const f = cb[e.data]; delete cb[e.data]; f?.(); };
+    w.onerror = () => { w = null; Object.keys(cb).forEach(k => { const f = cb[k]; delete cb[k]; setTimeout(f, 1000); }); };
+  } catch { w = null; }
+  return {
+    set(f, ms) { if (!w) return { t: setTimeout(f, ms) }; cb[++n] = f; w.postMessage([n, ms]); return { id: n }; },
+    clear(x) { if (x?.t) clearTimeout(x.t); else if (x) delete cb[x.id]; }
+  };
+})();
 const WATCH = { turn: 0, strikes: 0, on: false, timer: null, busy: false, last: null, msg: '', added: 0, skipped: 0 };
 const wcfg = () => ({ every: 20, drafts: true, skipAgency: true, maxAge: 1, ...store.get(K('amlak-watch'), {}) });
 const wsave = p => store.set(K('amlak-watch'), { ...wcfg(), ...p });
 function watchStart() { if (!isAdmin() || !DB.divarList || WATCH.on || !subState().ok) return; WATCH.on = true; WATCH.msg = 'در حال شروع…'; wsave({ on: true }); watchUI(); watchTick(); }
-function watchStop() { WATCH.on = false; clearTimeout(WATCH.timer); wsave({ on: false }); WATCH.msg = 'خاموش'; watchUI(); }
+function watchStop() { WATCH.on = false; wClock.clear(WATCH.timer); wsave({ on: false }); WATCH.msg = 'خاموش'; watchUI(); }
 async function watchTick() {
   if (!WATCH.on) return;
   if (!WATCH.busy) {
@@ -1808,19 +1821,21 @@ async function watchTick() {
     try { await watchOnce(); } catch (e) { WATCH.msg = '⚠️ ' + e.message; }
     finally { WATCH.busy = false; WATCH.last = new Date(); watchUI(); }
   }
-  WATCH.timer = setTimeout(watchTick, Math.max(Divar.canPost() ? WATCH_MIN : 60, tierOf().every, +wcfg().every || 20, WATCH.pause || 0) * 1000);
-  WATCH.pause = 0;
+  wClock.clear(WATCH.timer);
+  if (WATCH.on) WATCH.timer = wClock.set(watchTick, Math.max(WATCH_MIN, tierOf().every, +wcfg().every || 20, WATCH.pause || 0) * 1000);
+  WATCH.pauseLeft = WATCH.pause; WATCH.pause = 0;
 }
 function beep() { try { const c = new (window.AudioContext || window.webkitAudioContext)(), o = c.createOscillator(), g = c.createGain(); o.frequency.value = 880; g.gain.value = .08; o.connect(g); g.connect(c.destination); o.start(); setTimeout(() => { o.stop(); c.close(); }, 220); } catch { } }
 function notify(title, body) {
   beep(); toast('🔔 ' + title, 4000);
   try { if (window.Notification?.permission === 'granted') new Notification(title, { body, icon: 'icons/icon-192.png' }); } catch { }
 }
-// دیوار جواب نداد یا جلوی درخواست‌ها را گرفت: هر بار بیشتر صبر می‌کنیم (۲، ۴، ۸، … حداکثر ۳۰ دقیقه)
+// دیوار جلوی درخواست‌ها را گرفت: ۳۰ ثانیه، ۱، ۲، … حداکثر ۵ دقیقه
 function watchPause(e) {
-  if (e.shell) { WATCH.pause = 60; throw new Error(`${e.message} — یک دقیقه دیگر خودش دوباره می‌گیرد`); }
-  WATCH.pause = Math.min(1800, 120 * 2 ** WATCH.strikes++);
-  throw new Error(`${e.message} — ${fa(WATCH.pause / 60)} دقیقه دیگر خودش دوباره امتحان می‌کند`);
+  // صفحه ناقص یا قطعی کوتاه: ۱۰ ثانیه. فقط وقتی دیوار واقعا درخواست را رد کند صبر بیشتر می‌شود
+  if (!e.limited) { WATCH.pause = 10; throw new Error(`${e.message} — ۱۰ ثانیه دیگر دوباره امتحان می‌کند${e.shell && !Divar.canPost() ? '. برای رفع کامل، پایین همین کادر «به‌روزرسانی» کمک‌یار را بزنید' : ''}`); }
+  WATCH.pause = Math.min(300, 30 * 2 ** WATCH.strikes++);
+  throw new Error(`${e.message} — ${WATCH.pause < 60 ? fa(WATCH.pause) + ' ثانیه' : fa(WATCH.pause / 60) + ' دقیقه'} دیگر خودش دوباره امتحان می‌کند`);
 }
 async function watchOnce() {
   if (!Divar.bridgeOn()) throw new Error('روی این مرورگر «کمک‌یار دیوار» نصب یا روشن نیست؛ بدون آن هیچ آگهی‌ای پیدا نمی‌شود');
@@ -1845,7 +1860,7 @@ async function watchOnce() {
     pending += todo.length;
     for (const t of todo) {
       if (fresh >= PER_TICK || reads >= MAX_READ || used + fresh >= cap.daily || !WATCH.on) break;
-      if (reads++) await new Promise(r => setTimeout(r, 1500));
+      if (reads++) await new Promise(r => wClock.set(r, 1500));
       known.add(t);
       const url = 'https://divar.ir/v/' + t;
       let d = {};
@@ -1898,7 +1913,7 @@ async function panelDivar(pt) {
   pt.innerHTML = `
     ${isAdmin() ? `<div class="card stack" style="margin-bottom:12px;border-color:var(--accent)">
       <div class="row"><h3 style="flex:1">🤖 دیده‌بان دیوار</h3><label class="check"><input type="checkbox" id="won"> روشن</label></div>
-      <div class="grid2"><label class="f"><span>هر چند ثانیه یک بار</span><select id="wev">${opts([20, 30, 60, 120, 300].filter(x => x >= tierOf().every).map(x => [x, fa(x) + ' ثانیه']), Math.max(WATCH_MIN, c.every))}</select></label>
+      <div class="grid2"><label class="f"><span>هر چند ثانیه یک بار</span><select id="wev">${opts([5, 10, 20, 30, 60, 120, 300].filter(x => x >= tierOf().every).map(x => [x, fa(x) + ' ثانیه']), Math.max(WATCH_MIN, c.every))}</select></label>
         <label class="check" style="align-self:end;min-height:42px"><input type="checkbox" id="wdr"${c.drafts ? ' checked' : ''}> ثبت خودکار پیش‌نویس به نام من</label></div>
       <label class="f"><span>حداکثر عمر آگهی (از تاریخ انتشار اصلی در دیوار، نردبان حساب نمی‌شود)</span><select id="wmx">${opts([[0, 'فقط آگهی‌های امروز'], [1, 'امروز و دیروز'], [3, 'تا ۳ روز'], [10, 'تا ۱۰ روز'], [30, 'تا یک ماه']], c.maxAge)}</select></label>
       <label class="check small"><input type="checkbox" id="wag"${c.skipAgency ? ' checked' : ''}> رد کردن آگهی‌های املاکی (بر اساس نوع آگهی‌دهنده در خود دیوار و جمله‌هایی مثل «خرید و فروش ... واریزی‌های متنوع»)</label>
@@ -2029,7 +2044,7 @@ async function panelDivar(pt) {
   if (isAdmin()) {
     watchUI();
     $('#won').addEventListener('change', e => e.target.checked ? watchStart() : watchStop());
-    $('#wev').addEventListener('change', e => wsave({ every: +e.target.value }));
+    $('#wev').addEventListener('change', e => { wsave({ every: +e.target.value }); if (WATCH.on && !WATCH.busy && !WATCH.pauseLeft) watchTick(); });   // فاصله تازه همین حالا اجرا شود
     $('#wdr').addEventListener('change', e => wsave({ drafts: e.target.checked }));
     $('#wag').addEventListener('change', e => { wsave({ skipAgency: e.target.checked }); localStorage.removeItem(K('amlak-watch-fail')); });   // با تنظیم تازه، ردشده‌ها دوباره بررسی شوند
     $('#wmx').addEventListener('change', e => { wsave({ maxAge: +e.target.value }); localStorage.removeItem(K('amlak-watch-fail')); });
