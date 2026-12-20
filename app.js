@@ -354,7 +354,7 @@ function GitHubDB() {
     return { updated: new Date().toISOString(),
       listings: d.listings.filter(l => ['active', 'reserved'].includes(l.status)),
       agents: d.staff.filter(s => s.active).map(({ id, full_name, phone, bio }) => ({ id, full_name, phone, bio })),
-      designs: d.designs };
+      designs: d.designs, ...(d.theme ? { theme: d.theme } : {}) };
   }
   async function publish() {
     const body = toB64(JSON.stringify(publicView(P)));
@@ -487,8 +487,10 @@ function GitHubDB() {
           await ghM(path, { method: 'PUT', body: JSON.stringify({ message: 'لوگوی بنگاه', content: b.logoB64, ...(cur?.sha ? { sha: cur.sha } : {}) }) });
           logo = `https://raw.githubusercontent.com/${pub}/main/brand/logo.png?v=${Date.now()}`;
         }
-        const brand = { ...(logo ? { logo } : {}), ...(b.bg ? { bg: b.bg } : {}), ...(b.accent ? { accent: b.accent } : {}), ...(b.panelLight ? { panel: { bg: '#f8f4ea', accent: lumc(b.accent || '#0f5c4d') > .45 ? mixc(b.accent, '#000000', .25) : b.accent, card: .06, bright: false } } : {}), ...(+b.card ? { card: +b.card } : {}), ...(b.bright ? { bright: true } : {}), ...(+b.logoSize ? { logoSize: +b.logoSize } : {}) };
-        await regMutate(r => { const t = slug === 'main' ? (r.main = r.main || {}) : r.tenants[slug]; if (b.clear) delete t.brand; else t.brand = brand; });
+        const brand = { ...(logo ? { logo } : {}), ...(b.bg ? { bg: b.bg } : {}), ...(b.accent ? { accent: b.accent } : {}), ...(b.panelMode === 'light' ? { panel: { bg: '#f8f4ea', accent: lumc(b.accent || '#0f5c4d') > .45 ? mixc(b.accent, '#000000', .25) : b.accent, card: .06, bright: false } }
+          : b.panelMode === 'dark' ? { panel: normTheme({ bg: '#0b0b0c', box: '#34363a', accent: b.accent || '#d4ad45' }) } : {}), ...(+b.card ? { card: +b.card } : {}), ...(b.bright ? { bright: true } : {}), ...(+b.logoSize ? { logoSize: +b.logoSize } : {}) };
+        await regMutate(r => { const t = slug === 'main' ? (r.main = r.main || {}) : r.tenants[slug]; const o = t.brand || {}, col = x => JSON.stringify([x.bg, x.accent, x.card, x.bright, x.panel]);
+          if (b.clear) t.brand = { at: Date.now() }; else { t.brand = brand; if (col(o) !== col(brand)) brand.at = Date.now(); else if (o.at) brand.at = o.at; } });
       },
       async setActive(slug, on) { guardOwner(); await regMutate(r => { r.tenants[slug].active = !!on; }); },
       async setTier(slug, tier) { guardOwner(); await regMutate(r => { r.tenants[slug].tier = tier; }); },
@@ -718,6 +720,9 @@ function GitHubDB() {
       if (id === dev.uid) { delete patch.role; delete patch.active; }
       await mutate(d => Object.assign(d.staff.find(s => s.id === id), patch), 'ویرایش پروفایل');
     },
+    // رنگ‌بندی بنگاه که مدیر خود بنگاه انتخاب می‌کند: panel (پنل همه) یا all (پنل + سایت مشتری)
+    async setTheme(scope, t) { if (!admin()) deny(); return clone((await mutate(d => setThemeIn(d, scope, t), 'رنگ‌بندی بنگاه')) || null); },
+    async theme() { return clone((P && dev?.uid ? P.theme : (await loadPublic()).theme) || null); },
     async designs() { return P && dev?.uid ? clone(P.designs) : clone((await loadPublic()).designs || []); },
     async saveDesign(x) {
       if (!admin()) deny();
@@ -939,6 +944,8 @@ function DemoDB() {
       if (!isAdmin()) { delete patch.role; delete patch.active; }
       Object.assign(p, patch); save();
     },
+    async setTheme(scope, t) { if (!isAdmin()) deny(); const r = setThemeIn(D, scope, t); save(); return clone(r || null); },
+    async theme() { return clone(D.theme || null); },
     async designs() { return clone(D.designs.sort((a, b) => b.created_at.localeCompare(a.created_at))); },
     async saveDesign(d) {
       if (!isAdmin()) deny();
@@ -1021,9 +1028,10 @@ function themeFrom(bg, accent, o = {}) {
   if (!hex2rgb(bg) || !hex2rgb(accent)) return null;
   const dark = lumc(bg) < .45, card = Math.min(.3, Math.max(.04, +o.card || .06));
   const ink = dark ? (o.bright ? '#fffdf6' : mixc('#f7f1e1', accent, .08)) : mixc('#1d2421', accent, .1);
+  const box = hex2rgb(o.box) ? o.box : null;   // رنگ دلخواه کادرها
   return { dark, vars: {
-    bg, surface: dark ? mixc(bg, '#ffffff', card) : mixc(bg, '#ffffff', .7), sunk: dark ? mixc(bg, '#ffffff', card + .05) : mixc(bg, '#000000', .04),
-    ink, muted: mixc(ink, bg, dark && o.bright ? .26 : .42), line: dark ? mixc(bg, accent, card > .1 ? .4 : .28) : mixc(bg, '#000000', .1),
+    bg, surface: box || (dark ? mixc(bg, '#ffffff', card) : mixc(bg, '#ffffff', .7)), sunk: box ? mixc(box, dark ? '#ffffff' : '#000000', .05) : dark ? mixc(bg, '#ffffff', card + .05) : mixc(bg, '#000000', .04),
+    ink, muted: mixc(ink, bg, dark && o.bright ? .26 : .42), line: box && dark ? mixc(box, accent, .3) : dark ? mixc(bg, accent, card > .1 ? .4 : .28) : mixc(bg, '#000000', .1),
     accent, 'accent-2': mixc(accent, dark ? '#ffffff' : '#000000', .15), 'accent-ink': lumc(accent) > .55 ? mixc('#000000', accent, .1) : '#ffffff',
     soft: mixc(bg, accent, dark ? .16 : .12), gold: accent } };
 }
@@ -1031,18 +1039,43 @@ function themeFrom(bg, accent, o = {}) {
 let BRAND = null, BRAND_MODE = null;
 const panelTheme = b => b?.panel ? { ...b, ...b.panel, panel: null } : null;
 function paintTheme(b) {
-  const root = document.documentElement, th = themeFrom(b.bg, b.accent, b); if (!th) return null;
+  const root = document.documentElement, th = b && themeFrom(b.bg, b.accent, b);
+  if (!th) { for (const k of ['bg', 'surface', 'sunk', 'ink', 'muted', 'line', 'accent', 'accent-2', 'accent-ink', 'soft', 'gold']) root.style.removeProperty('--' + k); root.style.colorScheme = ''; return null; }
   for (const [k, v] of Object.entries(th.vars)) root.style.setProperty('--' + k, v); root.style.colorScheme = th.dark ? 'dark' : 'light'; document.querySelector('meta[name=theme-color]')?.setAttribute('content', b.bg);
   const wm = document.getElementById('brandWm'); if (wm) wm.style.opacity = th.dark ? .07 : .06;
   return th;
 }
+/* رنگ نهایی هر صفحه به ترتیب: رنگ شخصی خود نفر، رنگی که مدیر بنگاه گذاشته (theme)، برند بنگاه در registry.
+   اگر مدیر اصلی بعدا رنگ برند را عوض کند (brand.at تازه‌تر)، همان رنگ تازه دیده می‌شود. آخرین رنگ برای باز شدن بدون پرش نگه داشته می‌شود. */
+const THM = { agency: store.get(K('amlak-theme'), null), mine: store.get(K('amlak-theme-me'), null), ready: false };
+function setThemeIn(d, scope, t) {
+  if (scope === 'reset') { delete d.theme; return null; }
+  const old = d.theme && d.theme.at > (BRAND?.at || 0) ? d.theme : {};
+  return d.theme = scope === 'all' ? { site: t, panel: t, at: Date.now() } : { ...(old.site ? { site: old.site } : {}), panel: t, at: Date.now() };
+}
+function setAgencyTheme(t) { THM.agency = t || null; store.set(K('amlak-theme'), THM.agency); }
+function effTheme(mode) {
+  const me = THM.ready ? S.me?.theme : THM.mine; if (me?.bg) return me;
+  const ag = THM.agency && THM.agency.at > (BRAND?.at || 0) ? THM.agency : null;
+  return (mode === 'panel' && (ag?.panel || panelTheme(BRAND))) || ag?.site || BRAND || null;
+}
+const contrast = (a, b) => { const l = h => { const c = hex2rgb(h).map(v => (v /= 255) <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * c[0] + .7152 * c[1] + .0722 * c[2]; }, x = l(a), y = l(b); return (Math.max(x, y) + .05) / (Math.min(x, y) + .05); };
+// هر ترکیبی که انتخاب شود باید خوانا بماند: پس‌زمینه یا خیلی تیره یا روشن، کادر هم‌خانواده آن، و رنگ اصلی متمایز از کادر
+function normTheme(t) {
+  let { bg, box, accent } = t; const dark = lumc(bg) < .45, to = dark ? '#000000' : '#ffffff', off = dark ? '#ffffff' : '#000000', ink = dark ? '#fffdf6' : '#1d2421';
+  for (let i = 0; i < 20 && contrast(bg, ink) < 7; i++) bg = mixc(bg, to, .12);
+  for (let i = 0; i < 20 && contrast(box, ink) < 7; i++) box = mixc(box, to, .12);
+  for (let i = 0; i < 20 && Math.min(contrast(accent, box), contrast(accent, bg)) < 3.5; i++) accent = mixc(accent, off, .1);
+  return { bg, box, accent, bright: true };
+}
+function previewTheme(t) { BRAND_MODE = 'preview'; paintTheme(t); }
 function brandMode(name) {
-  const pb = panelTheme(BRAND); if (!pb) return;
-  const mode = ['panel', 'edit', 'dedit', 'buyer'].includes(name) ? 'panel' : 'site';
-  if (mode !== BRAND_MODE) { BRAND_MODE = mode; paintTheme(mode === 'panel' ? pb : BRAND); }
+  if (THM.ready) store.set(K('amlak-theme-me'), S.me?.theme || null);
+  const t = effTheme(['panel', 'edit', 'dedit', 'buyer'].includes(name) ? 'panel' : 'site'), key = JSON.stringify(t);
+  if (key !== BRAND_MODE) { BRAND_MODE = key; paintTheme(t); }
 }
 function applyBrand(b) {
-  if (!b) return; BRAND = b; BRAND_MODE = 'site'; const th = paintTheme(b);
+  if (!b) return; BRAND = b; const th = paintTheme(effTheme('site')); BRAND_MODE = null;
   if (b.logo) {
     const mk = $('.brand .mark'), sz = Math.min(96, Math.max(36, +b.logoSize || 40));
     if (mk) { Object.assign(mk.style, { background: 'transparent', borderRadius: '50%', overflow: 'hidden', width: sz + 'px', height: sz + 'px' }); mk.innerHTML = `<img src="${esc(b.logo)}" alt="" style="width:100%;height:100%;object-fit:cover">`; }
@@ -1615,7 +1648,8 @@ async function viewPanel(tab, reuse) {
   const newLeads = leads.filter(x => x.status === 'new').length;
   const nDue = typeof loadBuyers === 'function' ? dueBuyers(await loadBuyers().catch(() => [])).length : 0;
   const tabs = [['listings', admin ? 'همه آگهی‌ها' : 'آگهی‌های من'], ['buyers', `مشتری‌ها${nDue ? ` (📞${fa(nDue)})` : ''}`], ...(DB.divarList ? [['divar', 'فایل‌های دیوار']] : []), ...(DB.caps.leads ? [['leads', `درخواست‌ها${newLeads ? ` (${fa(newLeads)})` : ''}`]] : []),
-    ...(admin ? [['agents', 'مشاوران'], ['designs', 'طراحی‌ها']] : []), ...(TENANT === 'main' && DB.isOwner?.() ? [['admins', 'مدیران']] : []), ...(DB.owner && DB.isOwner?.() ? [['agencies', 'بنگاه‌ها'], ['crm', 'CRM']] : []), ['me', 'حساب من']];
+    ...(admin ? [['agents', 'مشاوران'], ['designs', 'طراحی‌ها']] : []), ...(TENANT === 'main' && DB.isOwner?.() ? [['admins', 'مدیران']] : []), ...(DB.owner && DB.isOwner?.() ? [['agencies', 'بنگاه‌ها'], ['crm', 'CRM']] : []), ['theme', '🎨 رنگ‌بندی'], ['me', 'حساب من']];
+  brandMode('panel');   // اگر پیش‌نمایش رنگی ذخیره نشده مانده، برگردد
   const sub = subState();
   view().innerHTML = `
     <div class="row" style="margin-bottom:12px"><h2 style="flex:1">${admin ? 'پنل مدیریت' : 'پنل مشاور'}</h2>
@@ -1646,6 +1680,7 @@ async function viewPanel(tab, reuse) {
   else if (tab === 'agencies' && DB.owner && DB.isOwner?.()) await panelAgencies(pt);
   else if (tab === 'crm' && DB.owner && DB.isOwner?.()) await panelCRM(pt);
   else if (tab === 'designs' && admin) await panelDesigns(pt);
+  else if (tab === 'theme') panelThemeTab(pt);
   else panelMe(pt);
 }
 
@@ -2328,7 +2363,7 @@ async function viewDesignEdit(arg) {
 /* ---------------- شروع ---------------- */
 (async () => {
   renderChrome('sale');
-  try { await loadRegistry(); applyBrand((TENANT === 'main' ? REG?.main : TEN)?.brand); renderChrome('sale'); await DB.init(); S.me = await DB.me(); }
+  try { await loadRegistry(); applyBrand((TENANT === 'main' ? REG?.main : TEN)?.brand); renderChrome('sale'); await DB.init(); S.me = await DB.me(); THM.ready = true; setAgencyTheme(await DB.theme().catch(() => THM.agency)); }
   catch (e) { view().innerHTML = `<div class="empty">${I.empty}<p>${esc(e.message)}</p><button class="btn" onclick="location.reload()">تلاش دوباره</button></div>`; return; }
   addEventListener('hashchange', route);
   route();

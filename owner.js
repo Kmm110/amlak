@@ -29,7 +29,7 @@ function brandAreaHTML(slug, x) {
       <div class="row" style="gap:12px;flex-wrap:wrap">
         <label class="row" style="gap:6px">روشنی کادرها <input type="range" data-card min="4" max="30" step="1" value="${Math.round((+b.card || .06) * 100)}" style="width:120px"></label>
         <label class="check"><input type="checkbox" data-bright${b.bright ? ' checked' : ''}> نوشته‌ها روشن‌تر</label>
-        <label class="check"><input type="checkbox" data-plight${b.panel ? ' checked' : ''}> پنل مدیریت روشن (کرم، با همین رنگ اصلی)</label>
+        <label class="row" style="gap:6px">رنگ پنل مدیر و مشاورها <select data-pmode style="width:auto;min-height:32px;padding:3px 8px">${opts([['', 'مثل سایت'], ['dark', 'مشکی با کادر سربی'], ['light', 'کرم روشن']], !b.panel ? '' : lumc(b.panel.bg) < .45 ? 'dark' : 'light')}</select></label>
         <label class="row" style="gap:6px">اندازه لوگو <select data-lsize style="width:auto;min-height:32px;padding:3px 8px">${opts([[40, 'معمولی'], [52, 'بزرگ'], [64, 'خیلی بزرگ'], [76, 'بسیار بزرگ']], +b.logoSize || 40)}</select></label></div>
       <div class="row"><button class="btn sm primary" data-brandsave>ذخیره لوگو و رنگ</button>${b.logo || b.accent ? '<button class="btn sm ghost" data-brandclear style="color:var(--bad)">برگرداندن به ظاهر پیش‌فرض</button>' : ''}</div>
     </div></details>`;
@@ -59,7 +59,7 @@ async function readLogo(file) {
 }
 function bindBrandArea(root, slug, x, act) {
   const box = $('[data-ba]', root); if (!box) return; let logo = null;
-  const extra = () => ({ card: +$('[data-card]', box).value / 100, bright: $('[data-bright]', box).checked, logoSize: +$('[data-lsize]', box).value, panelLight: $('[data-plight]', box).checked });
+  const extra = () => ({ card: +$('[data-card]', box).value / 100, bright: $('[data-bright]', box).checked, logoSize: +$('[data-lsize]', box).value, panelMode: $('[data-pmode]', box).value });
   const sw = () => { const t = themeFrom($('[data-bg]', box).value, $('[data-acc]', box).value, extra()); const s = $('[data-swatch]', box); if (t) { s.style.background = t.vars.bg; s.style.color = t.vars.ink; s.style.border = '2px solid ' + t.vars.accent; s.innerHTML = `پیش‌نمایش <span style="background:${t.vars.surface};padding:2px 8px;border-radius:8px">کادر</span> <span style="background:${t.vars.accent};color:${t.vars['accent-ink']};padding:2px 8px;border-radius:8px">دکمه</span>`; } };
   for (const q of ['[data-bg]', '[data-acc]', '[data-card]', '[data-bright]']) $(q, box).addEventListener('input', sw); sw();
   $('[data-logo]', box).addEventListener('change', async e => {
