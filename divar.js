@@ -149,13 +149,14 @@
     const p = pend[e.data.amlakRes]; if (!p) return; delete pend[e.data.amlakRes];
     e.data.error ? p.rej(new Error(e.data.error)) : p.res({ ok: e.data.status >= 200 && e.data.status < 300, status: e.data.status, text: e.data.text || '' });
   });
-  async function getText(url, headers = {}) {
+  W.canPost = () => hasDoc && document.documentElement.dataset.amlakBridgePost === '1';   // کمک‌یار ۱.۱ به بعد
+  async function getText(url, headers = {}, body) {
     if (W.bridgeOn()) return new Promise((res, rej) => {
       const id = ++rq; pend[id] = { res, rej };
-      window.postMessage({ amlakReq: id, url, headers }, location.origin);
+      window.postMessage({ amlakReq: id, url, headers, ...(body ? { body } : {}) }, location.origin);
       setTimeout(() => { if (pend[id]) { delete pend[id]; rej(new Error('timeout')); } }, 25000);
     });
-    const r = await fetch(url, { headers }); return { ok: r.ok, status: r.status, text: await r.text() };
+    const r = await fetch(url, body ? { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body } : { headers }); return { ok: r.ok, status: r.status, text: await r.text() };
   }
   W.getText = getText;
   // دیوار اگر پشت سر هم درخواست ببیند موقتا جلویش را می‌گیرد (۴۲۹، ۴۰۳، ۵۰۳ یا صفحه خالی)؛ اپ باید صبر کند، نه این‌که آگهی را خراب حساب کند
@@ -288,18 +289,47 @@
     return out;
   }
   W.collectTokens = collectTokens;
+  /* دیوار در هر چند دقیقه فقط چند «صفحه کامل» جستجو می‌دهد؛ بعد صفحه سبکی می‌فرستد که آگهی ندارد و مرورگر باید فهرست را
+     از SEARCH_API بگیرد. مشخصات جستجو (شهر، دسته، فیلترها) را یک بار از صفحه کامل یاد می‌گیریم و بعد همان نشانی را می‌خوانیم. */
+  const SEARCH_API = 'https://api.divar.ir/v8/postlist/w/search', QKEY = 'amlak-divar-q';
+  W.searchBody = function (html) {
+    const m = html.match(/window\.__PRELOADED_STATE__\s*=\s*(\{[\s\S]*?\});?\s*<\/script>/); if (!m) return null;
+    let found = null;
+    try {
+      (function walk(o, depth) {
+        if (found || !o || typeof o !== 'object' || depth > 14) return;
+        if (o.search_data?.form_data_json && Array.isArray(o.tokens)) { found = o.search_data; return; }
+        for (const k in o) walk(o[k], depth + 1);
+      })(JSON.parse(m[1]), 0);
+      if (!found?.cities?.length) return null;
+      const s = found, sd = { form_data: JSON.parse(s.form_data_json) };
+      if (s.query) sd.query = s.query;
+      if (s.server_payload_json) sd.server_payload = JSON.parse(s.server_payload_json);
+      return JSON.stringify({ city_ids: s.cities, source_view: 'CATEGORY', disable_recommendation: false, search_data: sd });
+    } catch { return null; }
+  };
+  const qAll = () => { try { return JSON.parse(localStorage.getItem(QKEY)) || {}; } catch { return {}; } };
+  const qSave = (url, body) => { try { const q = qAll(); if (body) q[url] = body; else delete q[url]; localStorage.setItem(QKEY, JSON.stringify(q)); } catch { } };
   W.searchTokens = async function (searchUrl) {
     let u; try { u = new URL(searchUrl); } catch { throw new Error('لینک جستجوی دیوار درست نیست'); }
     // دیوار نام فیلتر «شخصی/املاکی» را از user_type به business-type عوض کرده؛ لینک‌های ذخیره‌شده قدیمی را هم درست می‌کنیم
     const ut = u.searchParams.get('user_type');
     if (ut) { u.searchParams.delete('user_type'); if (!u.searchParams.has('business-type')) u.searchParams.set('business-type', ut); }
+    const known = W.canPost() && qAll()[u.href];
+    if (known) {
+      let r = null; try { r = await getText(SEARCH_API, { Accept: 'application/json' }, known); } catch { }
+      if (r?.status === 429) throw limited();
+      if (r?.ok) { let j = null; try { j = JSON.parse(r.text); } catch { } if (j) return collectTokens(j); }
+      if (r) qSave(u.href, null);   // ساختار عوض شده؛ دوباره از صفحه کامل یاد می‌گیریم
+    }
     let r;
     try { r = await getText(u.href, { Accept: 'text/html' }); }
     catch { const e = new Error(W.bridgeOn() ? 'دیوار جواب نداد (اگر VPN روشن است خاموشش کنید)' : 'دیوار اجازه جستجوی مستقیم نداد؛ «کمک‌یار دیوار» را روی این مرورگر نصب کنید'); e.blocked = e.offline = true; throw e; }
     if (isLimit(r.status)) throw limited();
     if (!r.ok) throw new Error('دیوار این جستجو را باز نکرد (خطای ' + r.status + ')؛ لینک جستجو را دوباره از دیوار کپی کنید');
-    const tok = collectTokens(r.text);
-    if (!tok.length && r.text.length < 100000) throw limited();   // صفحه خالی به‌جای نتیجه
+    const body = W.searchBody(r.text), tok = collectTokens(r.text);
+    if (body) qSave(u.href, body);
+    if (!tok.length && !body) throw Object.assign(new Error('دیوار این بار فهرست را کامل نفرستاد'), { blocked: true, shell: true });   // صفحه سبک، نه محدودیت
     return tok;
   };
 

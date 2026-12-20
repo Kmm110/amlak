@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         کمک‌یار دیوار — اپ املاک
 // @namespace    https://kmm110.github.io/amlak/
-// @version      1.0.1
+// @version      1.1.0
 // @description  به اپ املاک اجازه می‌دهد آگهی‌های دیوار را با اینترنت همین دستگاه بخواند. فقط صفحه‌های divar.ir را می‌خواند و به هیچ جای دیگری وصل نمی‌شود.
 // @match        https://kmm110.github.io/amlak/*
 // @grant        GM_xmlhttpRequest
@@ -20,7 +20,8 @@
   'use strict';
   const PAGE = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   const ALLOWED = /^https:\/\/(?:api\.)?divar\.ir\/[^\s]*$/;
-  const mark = () => { if (document.documentElement) document.documentElement.dataset.amlakBridge = '1'; };
+  const SEARCH = 'https://api.divar.ir/v8/postlist/w/search';   // تنها نشانی‌ای که با POST خوانده می‌شود (فهرست نتیجه جستجو)
+  const mark = () => { const h = document.documentElement; if (h) { h.dataset.amlakBridge = '1'; h.dataset.amlakBridgePost = '1'; } };
   mark(); document.addEventListener('readystatechange', mark);
 
   window.addEventListener('message', e => {
@@ -30,8 +31,11 @@
     const reply = o => PAGE.postMessage(Object.assign({ amlakRes: d.amlakReq }, o), location.origin);
     if (typeof d.url !== 'string' || !ALLOWED.test(d.url)) return reply({ error: 'only divar.ir' });
     const accept = d.headers && typeof d.headers.Accept === 'string' ? d.headers.Accept : '*/*';
+    const post = typeof d.body === 'string';
+    if (post && (d.url !== SEARCH || d.body.length > 20000)) return reply({ error: 'only search' });
     GM_xmlhttpRequest({
-      method: 'GET', url: d.url, headers: { Accept: accept }, timeout: 20000,
+      method: post ? 'POST' : 'GET', url: d.url, headers: post ? { Accept: accept, 'Content-Type': 'application/json' } : { Accept: accept },
+      ...(post ? { data: d.body } : {}), timeout: 20000,
       onload: r => reply({ status: r.status, text: String(r.responseText || '').slice(0, 3000000) }),
       onerror: () => reply({ error: 'network' }),
       ontimeout: () => reply({ error: 'timeout' })

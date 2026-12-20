@@ -1421,6 +1421,8 @@ function adTextCard(box, l, a) {
 }
 
 // راهنمای نصب «کمک‌یار دیوار»
+// کمک‌یار نصب است؛ اگر نسخه‌اش قدیمی باشد، لینک به‌روزرسانی هم نشان داده می‌شود
+const helperOK = () => `<div class="small" style="color:var(--ok)">✅ کمک‌یار دیوار روی این مرورگر نصب است</div>${Divar.canPost() ? '' : '<div class="small" style="color:var(--warn)">⬆️ نسخه تازه کمک‌یار آماده است و آگهی‌ها را سریع‌تر می‌گیرد — <a href="divar-helper.user.js" target="_blank" rel="noopener">به‌روزرسانی (یک بار)</a></div>'}`;
 function viewHelper() {
   const url = new URL('divar-helper.user.js', location.href.split('#')[0].split('?')[0]).href;
   const on = window.Divar?.bridgeOn();
@@ -1806,7 +1808,7 @@ async function watchTick() {
     try { await watchOnce(); } catch (e) { WATCH.msg = '⚠️ ' + e.message; }
     finally { WATCH.busy = false; WATCH.last = new Date(); watchUI(); }
   }
-  WATCH.timer = setTimeout(watchTick, Math.max(WATCH_MIN, tierOf().every, +wcfg().every || 20, WATCH.pause || 0) * 1000);
+  WATCH.timer = setTimeout(watchTick, Math.max(Divar.canPost() ? WATCH_MIN : 60, tierOf().every, +wcfg().every || 20, WATCH.pause || 0) * 1000);
   WATCH.pause = 0;
 }
 function beep() { try { const c = new (window.AudioContext || window.webkitAudioContext)(), o = c.createOscillator(), g = c.createGain(); o.frequency.value = 880; g.gain.value = .08; o.connect(g); g.connect(c.destination); o.start(); setTimeout(() => { o.stop(); c.close(); }, 220); } catch { } }
@@ -1816,6 +1818,7 @@ function notify(title, body) {
 }
 // دیوار جواب نداد یا جلوی درخواست‌ها را گرفت: هر بار بیشتر صبر می‌کنیم (۲، ۴، ۸، … حداکثر ۳۰ دقیقه)
 function watchPause(e) {
+  if (e.shell) { WATCH.pause = 60; throw new Error(`${e.message} — یک دقیقه دیگر خودش دوباره می‌گیرد`); }
   WATCH.pause = Math.min(1800, 120 * 2 ** WATCH.strikes++);
   throw new Error(`${e.message} — ${fa(WATCH.pause / 60)} دقیقه دیگر خودش دوباره امتحان می‌کند`);
 }
@@ -1901,7 +1904,7 @@ async function panelDivar(pt) {
       <label class="check small"><input type="checkbox" id="wag"${c.skipAgency ? ' checked' : ''}> رد کردن آگهی‌های املاکی (بر اساس نوع آگهی‌دهنده در خود دیوار و جمله‌هایی مثل «خرید و فروش ... واریزی‌های متنوع»)</label>
       <button type="button" class="btn sm ghost" id="wrb" style="align-self:flex-start">🔄 بازسازی پیش‌نویس‌های خودکار منتشرنشده</button>
       <div class="row"><button type="button" class="btn sm" id="wnt">🔔 فعال کردن اعلان روی این دستگاه</button></div>
-      ${window.Divar?.bridgeOn() ? '<div class="small" style="color:var(--ok)">✅ کمک‌یار دیوار روی این مرورگر نصب است</div>' : '<div class="small" style="color:var(--warn)">⚠️ برای خواندن از دیوار، «کمک‌یار دیوار» روی این مرورگر نصب نیست — <a href="#helper">راهنمای نصب (یک بار، ۲ دقیقه)</a></div>'}
+      ${window.Divar?.bridgeOn() ? helperOK() : '<div class="small" style="color:var(--warn)">⚠️ برای خواندن از دیوار، «کمک‌یار دیوار» روی این مرورگر نصب نیست — <a href="#helper">راهنمای نصب (یک بار، ۲ دقیقه)</a></div>'}
       <div class="small" id="wst"></div>
       <p class="small muted" style="margin:0">تا وقتی اپ روی همین دستگاه باز است (مثلا کامپیوتر دفتر)، «جستجوهای آماده» پایین صفحه مرتب بررسی می‌شوند. همه آگهی‌های آن جستجوها (آگهی‌های فعلی و هر آگهی تازه) این‌جا اضافه می‌شوند و اعلان می‌آید. پیش‌نویس‌ها <b>مخفی</b> می‌مانند تا شما مشاور را انتخاب کنید و «انتشار» را بزنید.</p>
     </div>` : ''}
@@ -2158,7 +2161,7 @@ async function viewEdit(arg) {
         ${admin ? '<input id="impUrl" placeholder="لینک آگهی در دیوار" dir="ltr" inputmode="url">' : ''}
         <textarea id="impText" rows="3" placeholder="${admin ? 'اگر لینک کار نکرد: متن آگهی را در دیوار کپی کنید و اینجا بچسبانید' : 'متن آگهی را در دیوار کپی کنید و اینجا بچسبانید'}"></textarea>
         <button type="button" class="btn" id="impGo">پر کردن فیلدها</button>
-        ${window.Divar?.bridgeOn() ? '<div class="small" style="color:var(--ok)">✅ کمک‌یار دیوار روی این مرورگر نصب است</div>' : '<div class="small" style="color:var(--warn)">⚠️ برای خواندن از دیوار، «کمک‌یار دیوار» روی این مرورگر نصب نیست — <a href="#helper">راهنمای نصب (یک بار، ۲ دقیقه)</a></div>'}
+        ${window.Divar?.bridgeOn() ? helperOK() : '<div class="small" style="color:var(--warn)">⚠️ برای خواندن از دیوار، «کمک‌یار دیوار» روی این مرورگر نصب نیست — <a href="#helper">راهنمای نصب (یک بار، ۲ دقیقه)</a></div>'}
         <p class="small muted" style="margin:0">فقط آگهی مالکانی را وارد کنید که با آن‌ها هماهنگ کرده‌اید. بعد از پر شدن، همه فیلدها را یک بار بررسی کنید.</p>
       </div></details>
     <div class="card stack">
