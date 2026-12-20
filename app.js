@@ -1793,7 +1793,8 @@ async function panelAgents(pt, all, leads) {
 }
 
 /* ---------- دیده‌بان دیوار: تا وقتی اپ روی این دستگاه باز است، جستجوهای آماده را مرتب بررسی می‌کند ---------- */
-const WATCH = { on: false, timer: null, busy: false, last: null, msg: '', added: 0, skipped: 0 };
+const WATCH_MIN = 20;   // کمترین فاصله دو بررسی (ثانیه)؛ تندتر از این دیوار جلوی درخواست‌ها را می‌گیرد
+const WATCH = { turn: 0, strikes: 0, on: false, timer: null, busy: false, last: null, msg: '', added: 0, skipped: 0 };
 const wcfg = () => ({ every: 20, drafts: true, skipAgency: true, maxAge: 1, ...store.get(K('amlak-watch'), {}) });
 const wsave = p => store.set(K('amlak-watch'), { ...wcfg(), ...p });
 function watchStart() { if (!isAdmin() || !DB.divarList || WATCH.on || !subState().ok) return; WATCH.on = true; WATCH.msg = 'در حال شروع…'; wsave({ on: true }); watchUI(); watchTick(); }
@@ -1805,14 +1806,21 @@ async function watchTick() {
     try { await watchOnce(); } catch (e) { WATCH.msg = '⚠️ ' + e.message; }
     finally { WATCH.busy = false; WATCH.last = new Date(); watchUI(); }
   }
-  WATCH.timer = setTimeout(watchTick, Math.max(tierOf().every, +wcfg().every || 20) * 1000);
+  WATCH.timer = setTimeout(watchTick, Math.max(WATCH_MIN, tierOf().every, +wcfg().every || 20, WATCH.pause || 0) * 1000);
+  WATCH.pause = 0;
 }
 function beep() { try { const c = new (window.AudioContext || window.webkitAudioContext)(), o = c.createOscillator(), g = c.createGain(); o.frequency.value = 880; g.gain.value = .08; o.connect(g); g.connect(c.destination); o.start(); setTimeout(() => { o.stop(); c.close(); }, 220); } catch { } }
 function notify(title, body) {
   beep(); toast('🔔 ' + title, 4000);
   try { if (window.Notification?.permission === 'granted') new Notification(title, { body, icon: 'icons/icon-192.png' }); } catch { }
 }
+// دیوار جواب نداد یا جلوی درخواست‌ها را گرفت: هر بار بیشتر صبر می‌کنیم (۲، ۴، ۸، … حداکثر ۳۰ دقیقه)
+function watchPause(e) {
+  WATCH.pause = Math.min(1800, 120 * 2 ** WATCH.strikes++);
+  throw new Error(`${e.message} — ${fa(WATCH.pause / 60)} دقیقه دیگر خودش دوباره امتحان می‌کند`);
+}
 async function watchOnce() {
+  if (!Divar.bridgeOn()) throw new Error('روی این مرورگر «کمک‌یار دیوار» نصب یا روشن نیست؛ بدون آن هیچ آگهی‌ای پیدا نمی‌شود');
   const { items, searches, ignore = [], daily, week = 0 } = await DB.divarList();
   if (!subState().ok) { watchStop(); throw new Error('اشتراک بنگاه فعال نیست'); }
   const tier = tierOf(), usedDay = daily?.day === dayKey() ? daily.n : 0;
@@ -1823,19 +1831,22 @@ async function watchOnce() {
   if (!searches.length) throw new Error(TENANT !== 'main' ? 'هنوز محدوده‌ای برای این بنگاه تعیین نشده؛ با پشتیبانی سامانه تماس بگیرید' : 'اول یک «جستجوی آماده» دیوار ذخیره کنید (پایین همین صفحه)');
   // هر آگهی‌ای که در نتیجه جستجو هست و هنوز در فهرست نیست (و دستی حذف نشده) اضافه می‌شود
   const known = new Set([...items.map(x => Divar.tokenOf(x.url)), ...ignore]);
-  const fails = store.get(K('amlak-watch-fail'), {}), c = wcfg(), PER_TICK = 5;
-  let fresh = 0, blocked = 0, pending = 0, dropped = 0;
-  for (const sr of searches) {
+  const fails = store.get(K('amlak-watch-fail'), {}), c = wcfg(), PER_TICK = 5, MAX_READ = 8;
+  let fresh = 0, pending = 0, dropped = 0, reads = 0, halt = null;
+  // هر بار فقط یک جستجو، نوبتی؛ و بین خواندن آگهی‌ها کمی مکث، تا دیوار جلوی اپ را نگیرد
+  const sr = searches[WATCH.turn++ % searches.length];
+  {
     let tokens;
-    try { tokens = await Divar.searchTokens(sr.url); } catch (e) { blocked++; continue; }
+    try { tokens = await Divar.searchTokens(sr.url); } catch (e) { if (e.blocked) watchPause(e); throw new Error(`«${sr.name}»: ${e.message}`); }
     const todo = tokens.filter(t => !known.has(t) && (fails[t] || 0) < 9);
     pending += todo.length;
     for (const t of todo) {
-      if (fresh >= PER_TICK || used + fresh >= cap.daily) break;
+      if (fresh >= PER_TICK || reads >= MAX_READ || used + fresh >= cap.daily || !WATCH.on) break;
+      if (reads++) await new Promise(r => setTimeout(r, 1500));
       known.add(t);
       const url = 'https://divar.ir/v/' + t;
       let d = {};
-      try { d = await Divar.fetchAd(url); } catch (e) { if (/پیدا نشد/.test(e.message)) { fails[t] = 9; continue; } }
+      try { d = await Divar.fetchAd(url); } catch (e) { if (e.limited || e.offline) { halt = e; break; } if (/پیدا نشد/.test(e.message)) { fails[t] = 9; dropped++; continue; } }
       if (!d.title) { fails[t] = (fails[t] || 0) + 1; if (fails[t] < 3) continue; }   // خوانده نشد: دو بار دیگر امتحان، بعد بدون جزئیات اضافه شود
       if (d.title && d._age != null && d._age > +c.maxAge) { WATCH.old = (WATCH.old || 0) + 1; fails[t] = 9; dropped++; continue; }   // قدیمی‌تر از حد مجاز (بر اساس تاریخ انتشار اصلی، نه نردبان)
       if (c.skipAgency && d.title && Divar.isAgency(d)) { WATCH.skipped++; fails[t] = 9; dropped++; continue; }
@@ -1856,16 +1867,17 @@ async function watchOnce() {
     }
   }
   store.set(K('amlak-watch-fail'), fails); localStorage.removeItem('amlak-watch-seen');
-  if (blocked === searches.length) throw new Error('دیوار اجازه جستجوی مستقیم از داخل اپ را نداد');
+  if (halt) { if (fresh) S.panel = null; watchPause(halt); }
+  WATCH.strikes = 0;
   const left = Math.max(0, pending - fresh - dropped);
-  WATCH.msg = fresh ? `${fa(fresh)} آگهی اضافه شد${left ? ` — ${fa(left)} آگهی دیگر در صف (بررسی بعدی)` : ''}` : 'آگهی تازه‌ای نبود';
+  WATCH.msg = fresh ? `${fa(fresh)} آگهی اضافه شد${left ? ` — ${fa(left)} آگهی دیگر در صف (بررسی بعدی)` : ''}` : left ? `${fa(reads)} آگهی بررسی شد؛ ${fa(left)} آگهی دیگر در صف (بررسی بعدی)` : 'آگهی تازه‌ای نبود';
   if (fresh) { S.panel = null; if (location.hash.startsWith('#panel/divar')) viewPanel('divar', false); }
 }
 function watchUI() {
   document.title = (WATCH.on ? '🤖 ' : '') + (CFG.name || 'املاک');
   const st = $('#wst'); if (!st) return;
   st.innerHTML = WATCH.on ? `<span class="tag ok">روشن</span> ${WATCH.busy ? 'در حال بررسی…' : esc(WATCH.msg)}${WATCH.last ? ` · آخرین بررسی ${WATCH.last.toLocaleTimeString('fa-IR')}` : ''}<br>
-    این دستگاه تا حالا: ${fa(WATCH.added)} آگهی اضافه کرد${WATCH.old ? ` · ${fa(WATCH.old)} آگهی قدیمی کنار گذاشته شد` : ''}${wcfg().skipAgency ? ` · ${fa(WATCH.skipped)} آگهی املاکی رد شد` : ''}` : '<span class="tag">خاموش</span>';
+    این دستگاه تا حالا: ${fa(WATCH.added)} آگهی اضافه کرد${WATCH.old ? ` · ${fa(WATCH.old)} آگهی قدیمی کنار گذاشته شد` : ''}${wcfg().skipAgency ? ` · ${fa(WATCH.skipped)} آگهی املاکی رد شد` : ''}` : '<span class="tag">خاموش</span> برای پیدا شدن خودکار آگهی‌ها، تیک «روشن» بالا را بزنید.';
   const on = $('#won'); if (on) on.checked = WATCH.on;
 }
 
@@ -1883,7 +1895,7 @@ async function panelDivar(pt) {
   pt.innerHTML = `
     ${isAdmin() ? `<div class="card stack" style="margin-bottom:12px;border-color:var(--accent)">
       <div class="row"><h3 style="flex:1">🤖 دیده‌بان دیوار</h3><label class="check"><input type="checkbox" id="won"> روشن</label></div>
-      <div class="grid2"><label class="f"><span>هر چند ثانیه یک بار</span><select id="wev">${opts([5, 10, 20, 30, 60].filter(x => x >= tierOf().every).map(x => [x, fa(x) + ' ثانیه']), c.every)}</select></label>
+      <div class="grid2"><label class="f"><span>هر چند ثانیه یک بار</span><select id="wev">${opts([20, 30, 60, 120, 300].filter(x => x >= tierOf().every).map(x => [x, fa(x) + ' ثانیه']), Math.max(WATCH_MIN, c.every))}</select></label>
         <label class="check" style="align-self:end;min-height:42px"><input type="checkbox" id="wdr"${c.drafts ? ' checked' : ''}> ثبت خودکار پیش‌نویس به نام من</label></div>
       <label class="f"><span>حداکثر عمر آگهی (از تاریخ انتشار اصلی در دیوار، نردبان حساب نمی‌شود)</span><select id="wmx">${opts([[0, 'فقط آگهی‌های امروز'], [1, 'امروز و دیروز'], [3, 'تا ۳ روز'], [10, 'تا ۱۰ روز'], [30, 'تا یک ماه']], c.maxAge)}</select></label>
       <label class="check small"><input type="checkbox" id="wag"${c.skipAgency ? ' checked' : ''}> رد کردن آگهی‌های املاکی (بر اساس نوع آگهی‌دهنده در خود دیوار و جمله‌هایی مثل «خرید و فروش ... واریزی‌های متنوع»)</label>
@@ -2016,8 +2028,8 @@ async function panelDivar(pt) {
     $('#won').addEventListener('change', e => e.target.checked ? watchStart() : watchStop());
     $('#wev').addEventListener('change', e => wsave({ every: +e.target.value }));
     $('#wdr').addEventListener('change', e => wsave({ drafts: e.target.checked }));
-    $('#wag').addEventListener('change', e => wsave({ skipAgency: e.target.checked }));
-    $('#wmx').addEventListener('change', e => wsave({ maxAge: +e.target.value }));
+    $('#wag').addEventListener('change', e => { wsave({ skipAgency: e.target.checked }); localStorage.removeItem(K('amlak-watch-fail')); });   // با تنظیم تازه، ردشده‌ها دوباره بررسی شوند
+    $('#wmx').addEventListener('change', e => { wsave({ maxAge: +e.target.value }); localStorage.removeItem(K('amlak-watch-fail')); });
     $('#wrb').addEventListener('click', async () => {
       if (!confirm('پیش‌نویس‌های خودکارِ منتشرنشده و ردیف‌هایشان در فهرست پاک می‌شوند تا دیده‌بان آن‌هایی را که با تنظیمات فعلی قبول می‌شوند، تمیز دوباره بسازد. آگهی‌های منتشرشده و آگهی‌هایی که دستی اضافه شده‌اند دست نمی‌خورند. ادامه؟')) return;
       try { const n = await DB.divarResetAuto(); localStorage.removeItem(K('amlak-watch-fail')); S.listings = null; S.panel = null; toast(`${fa(n)} پیش‌نویس پاک شد؛ دیده‌بان در بررسی بعدی دوباره می‌سازد`, 4500); viewPanel('divar'); }

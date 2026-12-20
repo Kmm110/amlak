@@ -158,6 +158,9 @@
     const r = await fetch(url, { headers }); return { ok: r.ok, status: r.status, text: await r.text() };
   }
   W.getText = getText;
+  // دیوار اگر پشت سر هم درخواست ببیند موقتا جلویش را می‌گیرد (۴۲۹، ۴۰۳، ۵۰۳ یا صفحه خالی)؛ اپ باید صبر کند، نه این‌که آگهی را خراب حساب کند
+  const limited = () => Object.assign(new Error('دیوار موقتا جلوی درخواست‌ها را گرفت'), { limited: true, blocked: true });
+  const isLimit = s => s === 429 || s === 403 || s === 503;
 
   // همه «عنوان/مقدار»ها، متن‌ها، عکس‌ها و برچسب‌ها را از هر ساختار JSON دیوار جمع می‌کند (ساختار دیوار گاهی عوض می‌شود)
   function extract(j, acc) {
@@ -222,16 +225,18 @@
   W.fetchAd = async function (url) {
     const token = W.tokenOf(url);
     if (!token) throw new Error('لینک دیوار درست نیست؛ لینک کامل آگهی را از دکمه «اشتراک‌گذاری» دیوار کپی کنید');
-    const acc = newAcc(); let got = false, gone = false;
+    const acc = newAcc(); let got = false, gone = false, lim = false, answered = false;
     try {
       const r = await getText('https://api.divar.ir/v8/posts-v2/web/' + token, { Accept: 'application/json' });
+      answered = true; lim = isLimit(r.status);
       if (r.status === 404) gone = true; else if (r.ok) { extract(JSON.parse(r.text), acc); got = !!(acc.title || acc.pairs.length || acc.texts.length); }
     } catch { }
-    if (!got && !gone) {
-      try { const r = await getText('https://divar.ir/v/' + token, { Accept: 'text/html' }); if (r.status === 404) gone = true; else if (r.ok) { fromHtml(r.text, acc); got = !!(acc.title || acc.pairs.length || acc.texts.length); } } catch { }
+    if (!got && !gone && !lim) {
+      try { const r = await getText('https://divar.ir/v/' + token, { Accept: 'text/html' }); answered = true; lim = isLimit(r.status); if (r.status === 404) gone = true; else if (r.ok) { fromHtml(r.text, acc); got = !!(acc.title || acc.pairs.length || acc.texts.length); } } catch { }
     }
     if (gone) throw new Error('این آگهی در دیوار پیدا نشد (شاید حذف شده)');
-    if (!got) { const x = new Error(W.bridgeOn() ? 'دیوار جواب نداد (اگر VPN روشن است خاموشش کنید)' : 'دیوار اجازه خواندن مستقیم نداد'); x.blocked = true; throw x; }
+    if (!got && lim) throw limited();
+    if (!got) { const x = new Error(W.bridgeOn() ? 'دیوار جواب نداد (اگر VPN روشن است خاموشش کنید)' : 'دیوار اجازه خواندن مستقیم نداد'); x.blocked = true; x.offline = !answered; throw x; }
     const { title, subtitle, pairs, texts, images, labels, desc, carousel, biz, crumbs, city, district, cat, catFa } = acc;
     // فقط متن اصلی آگهی (نه متن مخصوص گوگل یا تکرارها)
     const mainDesc = desc.length ? desc.join('\n\n') : (texts.filter(t => t.length < 4000 && !/^\s*آگهی\s.{2,90}\sدر دیوار/.test(t)).sort((a, b) => b.length - a.length)[0] || '');
@@ -285,13 +290,17 @@
   W.collectTokens = collectTokens;
   W.searchTokens = async function (searchUrl) {
     let u; try { u = new URL(searchUrl); } catch { throw new Error('لینک جستجوی دیوار درست نیست'); }
-    const path = u.pathname.replace(/^\/s\//, '');
-    const tries = [
-      () => getText('https://api.divar.ir/v8/web-search/' + path + u.search, { Accept: 'application/json' }).then(r => r.ok ? JSON.parse(r.text) : Promise.reject(r.status)),
-      () => getText(searchUrl, { Accept: 'text/html' }).then(r => r.ok ? r.text : Promise.reject(r.status))
-    ];
-    for (const t of tries) { try { const tok = collectTokens(await t()); if (tok.length) return tok; } catch { } }
-    const e = new Error(W.bridgeOn() ? 'دیوار جواب نداد (اگر VPN روشن است خاموشش کنید)' : 'دیوار اجازه جستجوی مستقیم نداد؛ «کمک‌یار دیوار» را روی این مرورگر نصب کنید'); e.blocked = true; throw e;
+    // دیوار نام فیلتر «شخصی/املاکی» را از user_type به business-type عوض کرده؛ لینک‌های ذخیره‌شده قدیمی را هم درست می‌کنیم
+    const ut = u.searchParams.get('user_type');
+    if (ut) { u.searchParams.delete('user_type'); if (!u.searchParams.has('business-type')) u.searchParams.set('business-type', ut); }
+    let r;
+    try { r = await getText(u.href, { Accept: 'text/html' }); }
+    catch { const e = new Error(W.bridgeOn() ? 'دیوار جواب نداد (اگر VPN روشن است خاموشش کنید)' : 'دیوار اجازه جستجوی مستقیم نداد؛ «کمک‌یار دیوار» را روی این مرورگر نصب کنید'); e.blocked = e.offline = true; throw e; }
+    if (isLimit(r.status)) throw limited();
+    if (!r.ok) throw new Error('دیوار این جستجو را باز نکرد (خطای ' + r.status + ')؛ لینک جستجو را دوباره از دیوار کپی کنید');
+    const tok = collectTokens(r.text);
+    if (!tok.length && r.text.length < 100000) throw limited();   // صفحه خالی به‌جای نتیجه
+    return tok;
   };
 
   /* ---------- متن آماده برای دیوار ---------- */
