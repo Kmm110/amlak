@@ -348,6 +348,18 @@ function GitHubDB() {
     const pub = d.pub?.repo || x.publicRepo, cur = await ghM(`/repos/${pub}/contents/public.json`).catch(() => null);
     await ghM(`/repos/${pub}/contents/public.json`, { method: 'PUT', body: JSON.stringify({ message: 'به‌روزرسانی مشاوران', content: toB64(JSON.stringify(publicView(d))), ...(cur?.sha ? { sha: cur.sha } : {}) }) });
   }
+  // نوشتن فایل‌های نصب بنگاه در مخزن خود برنامه، همه در یک ثبت؛ اگر نشد، برنامه خودش مشخصات نصب موقت می‌سازد (installMeta)
+  async function writeApp(slug) {
+    try {
+      const x = REG.tenants[slug], host = location.hostname.match(/^([\w-]+)\.github\.io$/), name = location.pathname.split('/')[1]; if (!host || !name) return;
+      const repo = `/repos/${host[1]}/${name}`, files = await appFiles(slug, x), post = (p, b, method = 'POST') => ghM(repo + p, { method, body: JSON.stringify(b) });
+      const tree = []; for (const [path, content] of Object.entries(files)) tree.push({ path, mode: '100644', type: 'blob', sha: (await post('/git/blobs', { content, encoding: 'base64' })).sha });
+      const head = (await ghM(repo + '/git/ref/heads/main')).object.sha, base = (await ghM(repo + '/git/commits/' + head)).tree.sha;
+      const t = await post('/git/trees', { base_tree: base, tree }), c = await post('/git/commits', { message: 'فایل نصب ' + x.name, tree: t.sha, parents: [head] });
+      await post('/git/refs/heads/main', { sha: c.sha }, 'PATCH');
+      await regMutate(r => { r.tenants[slug].app = Date.now(); });
+    } catch (e) { console.warn('writeApp', e.message); }
+  }
   const ownerId = () => (P?.staff.find(s => s.owner) || P?.staff.filter(s => s.role === 'admin').sort((a, b) => a.created_at.localeCompare(b.created_at))[0])?.id;
   const deny = () => { throw new Error('شما اجازه این کار را ندارید'); };
   function publicView(d) {
@@ -448,6 +460,7 @@ function GitHubDB() {
         const h0 = pl ? { at: t, plan: pl, days: PLANS[pl].days, tier, price: pl === 'trial' ? 0 : tierFull(tier).prices[pl] || 0 } : null;
         const searches = (o.searches || []).filter(s => s?.url);
         await regMutate(r => { r.tenants = r.tenants || {}; r.tenants[slug] = { name: o.name, tagline: 'خرید، فروش و اجاره', phone: o.phone || '', publicRepo: pub, privateRepo: priv, tier, active: !!pl, trial: pl === 'trial', plan: pl, expires: pl ? new Date(Date.now() + PLANS[pl].days * 864e5).toISOString() : null, created: t, bossId: boss.id, searches, city: (o.city || '').trim(), district: (o.district || '').trim(), history: h0 ? [h0] : [] }; });
+        await writeApp(slug);
         return { slug, priv, pub, bossId: boss.id };
       },
       // تمدید با یک بسته پولی؛ روزهای باقی‌مانده سوخت نمی‌شود
@@ -491,10 +504,11 @@ function GitHubDB() {
           : b.panelMode === 'dark' ? { panel: normTheme({ bg: '#0b0b0c', box: '#34363a', accent: b.accent || '#d4ad45' }) } : {}), ...(+b.card ? { card: +b.card } : {}), ...(b.bright ? { bright: true } : {}), ...(+b.logoSize ? { logoSize: +b.logoSize } : {}) };
         await regMutate(r => { const t = slug === 'main' ? (r.main = r.main || {}) : r.tenants[slug]; const o = t.brand || {}, col = x => JSON.stringify([x.bg, x.accent, x.card, x.bright, x.panel]);
           if (b.clear) t.brand = { at: Date.now() }; else { t.brand = brand; if (col(o) !== col(brand)) brand.at = Date.now(); else if (o.at) brand.at = o.at; } });
+        if (x) await writeApp(slug);
       },
       async setActive(slug, on) { guardOwner(); await regMutate(r => { r.tenants[slug].active = !!on; }); },
       async setTier(slug, tier) { guardOwner(); await regMutate(r => { r.tenants[slug].tier = tier; }); },
-      async setInfo(slug, info) { guardOwner(); await regMutate(r => { Object.assign(r.tenants[slug], info); }); },
+      async setInfo(slug, info) { guardOwner(); const old = REG.tenants[slug]?.name; await regMutate(r => { Object.assign(r.tenants[slug], info); }); if (info.name && info.name !== old) await writeApp(slug); },
       /* CRM فقط برای مدیر اصلی: شماره مدیر، مشاوران و مالکان همه بنگاه‌ها (بنگاه خود شما + همه زیرمجموعه‌ها).
          اطلاعات هر بنگاه از مخزن خصوصی خودش با توکن مدیر کل خوانده می‌شود و جایی ذخیره نمی‌شود. */
       async crm() {
@@ -1080,7 +1094,7 @@ function applyBrand(b) {
     const mk = $('.brand .mark'), sz = Math.min(96, Math.max(36, +b.logoSize || 40));
     if (mk) { Object.assign(mk.style, { background: 'transparent', borderRadius: '50%', overflow: 'hidden', width: sz + 'px', height: sz + 'px' }); mk.innerHTML = `<img src="${esc(b.logo)}" alt="" style="width:100%;height:100%;object-fit:cover">`; }
     if (sz > 48) { const bb = $('.brand b'); if (bb) bb.style.fontSize = Math.round(17 + (sz - 40) / 6) + 'px'; }
-    for (const sel of ['link[rel=icon]', 'link[rel=apple-touch-icon]']) { const l = document.querySelector(sel); if (l) { l.href = b.logo; l.removeAttribute('type'); } }
+    for (const sel of ['link[rel=icon]']) { const l = document.querySelector(sel); if (l) { l.href = b.logo; l.removeAttribute('type'); } }
     // لوگوی کم‌رنگ پشت صفحه (ثابت، زیر همه محتوا، بدون گرفتن کلیک)
     if (b.watermark !== false && !document.getElementById('brandWm')) {
       const wm = document.createElement('div'); wm.id = 'brandWm'; wm.setAttribute('aria-hidden', 'true');
@@ -1570,12 +1584,14 @@ function viewLogin() {
 
 function viewJoinOnly() {   // بنگاه‌های مشترک: عضویت فقط با لینک دعوت
   view().innerHTML = `<div style="max-width:420px;margin:0 auto" class="stack"><h2>ورود به پنل ${esc(CFG.name)}</h2>
-    <div class="card"><p class="muted" style="margin:0">لینک دعوتی را که مدیر بنگاه برایتان فرستاده روی همین گوشی باز کنید و رمزتان را بزنید.</p></div></div>`;
+    <div class="card"><p class="muted" style="margin:0">لینک دعوتی را که مدیر بنگاه برایتان فرستاده روی همین گوشی باز کنید و رمزتان را بزنید.</p></div>${pasteBoxHTML()}</div>`;
+  bindPasteBox();
 }
 function viewSetup() {
   view().innerHTML = `<div style="max-width:520px;margin:0 auto" class="stack">
     <h2>ورود مشاوران و مدیر</h2>
     <div class="card"><b>مشاور هستید؟</b><p class="muted small" style="margin:4px 0 0">لینک دعوتی را که مدیر بنگاه در واتس‌اپ برایتان فرستاده روی همین گوشی باز کنید و رمزتان را بزنید. کار دیگری لازم نیست.</p></div>
+    ${pasteBoxHTML()}
     <details class="card" id="adm"><summary style="cursor:pointer"><b>ورود مدیر</b></summary>
       <form class="stack" id="sf">
         <label class="f"><span>نام کاربر</span><input name="repo" required dir="ltr" autocomplete="off"></label>
@@ -1585,6 +1601,7 @@ function viewSetup() {
           <input name="pw" type="password" placeholder="یک رمز عبور برای خودتان (حداقل ۶ حرف)" dir="ltr" autocomplete="new-password"></div>
         <button class="btn primary" id="sb">اتصال</button>
       </form></details></div>`;
+  bindPasteBox();
   $('#sf').addEventListener('submit', async e => {
     e.preventDefault(); const f = e.target, b = $('#sb'), creating = !$('#newAdm').hidden;
     if (creating && (!f.full_name.value.trim() || f.pw.value.length < 6)) return toast('نام و رمز (حداقل ۶ حرف) را وارد کنید');
@@ -2157,7 +2174,7 @@ async function panelDesigns(pt) {
 
 function panelMe(pt) {
   const m = S.me;
-  pt.innerHTML = `<form class="card stack" id="pf" style="max-width:520px">
+  pt.innerHTML = `${DEMO ? '' : installHTML()}<form class="card stack" id="pf" style="max-width:520px">
     <label class="f"><span>نام و نام خانوادگی</span><input name="full_name" value="${esc(m.full_name)}" required></label>
     <label class="f"><span>موبایل (روی آگهی‌ها به مشتری نمایش داده می‌شود)</span><input name="phone" inputmode="tel" value="${esc(m.phone)}"></label>
     <label class="f"><span>معرفی کوتاه</span><input name="bio" value="${esc(m.bio || '')}" placeholder="مثلا: متخصص آپارتمان‌های منطقه ۲" maxlength="120"></label>
@@ -2166,6 +2183,7 @@ function panelMe(pt) {
       <input name="pw" type="password" minlength="6" required placeholder="رمز جدید" dir="ltr" autocomplete="new-password"><button class="btn">تغییر رمز</button></form>`}
     <div class="row" style="margin-top:12px"><button class="btn danger" id="out">خروج از حساب</button>
     ${DB.caps.github ? '<button class="btn ghost" id="unlink">جدا کردن این گوشی از سامانه</button>' : ''}</div>`;
+  bindInstall();
   $('#pf').addEventListener('submit', async e => {
     e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
     try { await DB.updateProfile(m.id, f); Object.assign(S.me, f); S.agents = null; renderChrome('panel'); toast('ذخیره شد'); } catch (err) { toast(err.message); }
@@ -2363,9 +2381,10 @@ async function viewDesignEdit(arg) {
 /* ---------------- شروع ---------------- */
 (async () => {
   renderChrome('sale');
-  try { await loadRegistry(); applyBrand((TENANT === 'main' ? REG?.main : TEN)?.brand); renderChrome('sale'); await DB.init(); S.me = await DB.me(); THM.ready = true; setAgencyTheme(await DB.theme().catch(() => THM.agency)); }
+  try { await loadRegistry(); applyBrand((TENANT === 'main' ? REG?.main : TEN)?.brand); installMeta(); renderChrome('sale'); await DB.init(); S.me = await DB.me(); THM.ready = true; setAgencyTheme(await DB.theme().catch(() => THM.agency)); }
   catch (e) { view().innerHTML = `<div class="empty">${I.empty}<p>${esc(e.message)}</p><button class="btn" onclick="location.reload()">تلاش دوباره</button></div>`; return; }
   addEventListener('hashchange', route);
+  if (STANDALONE && S.me && !location.hash) history.replaceState(null, '', '#panel');   // برنامه نصب‌شده مشاور و مدیر مستقیم پنل را باز کند
   route();
   if (isAdmin() && wcfg().on) watchStart();   // دیده‌بان روی این دستگاه روشن مانده بود
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });

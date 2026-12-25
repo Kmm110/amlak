@@ -1,0 +1,17 @@
+{
+ "id": "/amlak/?a=tehranland",
+ "name": "املاک طهران لند",
+ "short_name": "طهران لند",
+ "lang": "fa",
+ "dir": "rtl",
+ "start_url": "/amlak/?a=tehranland",
+ "scope": "/amlak/",
+ "display": "standalone",
+ "background_color": "#121110",
+ "theme_color": "#121110",
+ "icons": [
+  { "src": "/amlak/apps/tehranland-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+  { "src": "/amlak/apps/tehranland-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+  { "src": "/amlak/apps/tehranland-mask.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+ ]
+}
